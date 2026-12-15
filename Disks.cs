@@ -37,8 +37,8 @@ namespace Puls
             ramBytes = Text("", 11.5, Dim);
             var p = Card(Column(Text("Процессор", 13, Fore, true), cpu, Gap(cpuLine, 4), Gap(Text("Загрузка всех ядер", 11.5, Dim), 5)));
             var q = Card(Column(Text("Память", 13, Fore, true), ram, Gap(ramLine, 4), Gap(ramBytes, 5)));
-            p.Margin = new Thickness(0, 9, 5, 0);
-            q.Margin = new Thickness(5, 9, 0, 0);
+            p.Margin = new Thickness(0, 6, 5, 0);
+            q.Margin = new Thickness(5, 6, 0, 0);
             graphs.Children.Add(p);
             graphs.Children.Add(q);
             content.Children.Add(graphs);
@@ -49,7 +49,7 @@ namespace Puls
             io.Children.Add(Column(Text("↓  Чтение", 12, Mint), Gap(read, 3)));
             io.Children.Add(Column(Text("↑  Запись", 12, Sky), Gap(write, 3)));
             io.Children.Add(Column(Text("Активность", 12, Dim), Gap(busy, 3)));
-            content.Children.Add(Card(io));
+            content.Children.Add(Card(io, null, 8, 10));
             Section("Накопители", "Нажмите для SMART");
             if (!HasStorage()) return;
             var state = m.StorageData;
@@ -66,11 +66,18 @@ namespace Puls
                 var info = Text(string.Join("  ·  ", tags.Where(t => t != "")), 12, Dim);
                 string status = level > 0 ? (level == 2 ? "Критично" : "Внимание") : Format.WindowsHealth(disk);
                 lines.Children.Add(Gap(Row(info, Text(status + "  ›", 12, Tone(level), true)), 2));
+                if (disk.DataUnitsRead.HasValue || disk.DataUnitsWritten.HasValue || disk.HostReadCommands.HasValue)
+                {
+                    var r = Endurance.Get(disk, Pref);
+                    string brief = "↓ " + Format.Units(disk.DataUnitsRead) + "   ↑ " + Format.Units(disk.DataUnitsWritten);
+                    lines.Children.Add(Gap(Row(Text(brief, 12, Fore), Text(r.Percent.HasValue ? r.Share + " TBW" : "", 12,
+                        r.Percent >= 90 ? Amber : Mint)), 4));
+                }
                 foreach (var v in volumes) if (shown.Add(v)) lines.Children.Add(VolumeBar(v, volumes.Count > 1));
                 var b = ActionButton(lines, () => { Choose(disk); Select(1); });
                 AutomationProperties.SetName(b, "Открыть SMART · " + model.Text + " · " + temp.Text + " · " + status);
                 b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                b.Padding = new Thickness(14, 11, 14, 12);
+                b.Padding = new Thickness(14, 8, 14, 8);
                 b.Background = Surface;
                 b.FontWeight = FontWeights.Normal;
                 content.Children.Add(Gap(b, 9));
@@ -178,15 +185,36 @@ namespace Puls
             main.Children.Add(Column(Text("Износ", 12, Dim), Gap(Text(Format.Percent(d.Wear), 18, d.Wear >= 90 ? Amber : Fore, true), 1)));
             main.Children.Add(Column(Text("Наработка", 12, Dim), Gap(Text(Format.Count(d.PowerOnHours, " ч"), 17, Fore, true), 2)));
             content.Children.Add(Card(main));
+            var rating = Endurance.Get(d, Pref);
+            var traffic = Column();
+            Stat(traffic, "Прочитано", Format.Units(d.DataUnitsRead), Sky);
+            Stat(traffic, "Команд чтения", Format.Count(d.HostReadCommands));
+            Stat(traffic, "Записано", Format.Units(d.DataUnitsWritten), Mint);
+            Stat(traffic, "Команд записи", Format.Count(d.HostWriteCommands));
+            if (rating.Tbw > 0) Stat(traffic, "Ресурс записи · TBW", Format.Count(rating.Tbw, " ТБ") + "  ·  " + rating.Share,
+                rating.Percent >= 90 ? Amber : Fore);
+            if (d.Bus == "NVMe" || d.DataUnitsWritten.HasValue) content.Children.Add(Card(traffic));
+            var note = rating.Tbw > 0 ? rating.Source + "  ·  TBW учитывает только записанные данные. Оценку износа даёт сам диск." :
+                "Для этой модели нет точного совпадения в справочнике. Можно задать ресурс записи вручную.";
+            if (d.Media != "HDD" && (d.Bus == "NVMe" || d.DataUnitsWritten.HasValue))
+            {
+                var manual = ActionButton("Задать TBW", () => EditTbw(d));
+                manual.Padding = new Thickness(8, 6, 8, 6);
+                manual.IsEnabled = Endurance.ModelKey(d) != null;
+                content.Children.Add(Gap(Row(Paragraph(note, Dim, 12), manual), 9));
+            }
+            Section("Что важно проверить");
+            content.Children.Add(Card(Paragraph(Verdict(d, rating), DiskLevel(d) > 0 ? Tone(DiskLevel(d)) : Fore)));
+            string delta = m.Trends.DiskSummary(d);
+            if (delta.Length > 0) content.Children.Add(Card(Paragraph(delta, Sky)));
             var stats = Column();
             Stat(stats, "Состояние Windows", Format.WindowsHealth(d), d.Health == "Healthy" ? Mint : d.Health == "Unknown" ? Dim : Amber);
             if (d.Bus == "NVMe" || d.CriticalWarning.HasValue)
             {
-                Stat(stats, "Критические флаги NVMe", d.CriticalWarning == 0 ? "Нет" : d.CriticalWarning.HasValue ?
-                    "0x" + d.CriticalWarning.Value.ToString("X2") : "—", d.CriticalWarning > 0 ? Red : Fore);
+                Stat(stats, "Предупреждения NVMe", Endurance.WarningFlags(d.CriticalWarning), d.CriticalWarning > 0 ? Red : Fore);
                 Stat(stats, "Ошибки носителя", Format.Count(d.MediaErrors), d.MediaErrors > 0 ? Red : Fore);
                 Stat(stats, "Резерв блоков / порог", Format.Percent(d.AvailableSpare) + " / " + Format.Percent(d.SpareThreshold));
-                Stat(stats, "Прочитано / записано", Format.Units(d.DataUnitsRead) + " / " + Format.Units(d.DataUnitsWritten));
+                Stat(stats, "Записей в журнале ошибок", Format.Count(d.ErrorLogEntries));
                 Stat(stats, "Включений", Format.Count(d.PowerCycles));
                 Stat(stats, "Нештатных отключений", Format.Count(d.UnsafeShutdowns));
             }
@@ -196,10 +224,91 @@ namespace Puls
                 Stat(stats, "Нагрев · пороги диска", Format.Temperature(d.WarningTemperature) + " / " + Format.Temperature(d.CriticalTemperature));
             Stat(stats, "Оповещение при нагреве", Format.Temperature(Health.TemperatureLimit(d, Pref.SsdLimit, Pref.HddLimit)));
             content.Children.Add(Card(stats));
-            string note = d.CriticalWarning.HasValue ?
-                "Износ — оценка производителя. Счётчики накопительные за всё время работы диска." :
-                "Прочерк означает, что датчик недоступен. Дополнительные данные могут потребовать прав администратора.";
-            content.Children.Add(Gap(Paragraph(note, Dim, 12), 9));
+            if (d.Bus == "NVMe" || d.HostReadCommands.HasValue)
+            {
+                Section("Нагрузка за всё время");
+                var extra = Column();
+                Stat(extra, "Средний запрос чтения", Endurance.RequestSize(d.DataUnitsRead, d.HostReadCommands));
+                Stat(extra, "Средний запрос записи", Endurance.RequestSize(d.DataUnitsWritten, d.HostWriteCommands));
+                Stat(extra, "Запись за 24 ч работы", Endurance.Rate(d.DataUnitsWritten, d.PowerOnHours));
+                Stat(extra, "Контроллер был занят", Format.Count(d.ControllerBusyMinutes, " мин"));
+                Stat(extra, "Доля времени с запросами", Endurance.Busy(d));
+                Stat(extra, "Самый горячий датчик", Format.Temperature(d.HotSensor));
+                Stat(extra, "При высоком нагреве", Format.Count(d.WarningTempMinutes, " мин"));
+                Stat(extra, "При критическом нагреве", Format.Count(d.CriticalTempMinutes, " мин"));
+                if (d.ThermalTransitions1 != null || d.ThermalSeconds1 != null)
+                    Stat(extra, "Терморегуляция T1", Format.Count(d.ThermalTransitions1, " раз") + " / " + Format.Count(d.ThermalSeconds1, " с"));
+                if (d.ThermalTransitions2 != null || d.ThermalSeconds2 != null)
+                    Stat(extra, "Терморегуляция T2", Format.Count(d.ThermalTransitions2, " раз") + " / " + Format.Count(d.ThermalSeconds2, " с"));
+                content.Children.Add(Card(extra));
+            }
+            content.Children.Add(Gap(Paragraph("Счётчики накопительные. Одна команда может читать или записывать часть файла. «—» означает, что показатель недоступен.", Dim, 12), 10));
+        }
+
+        private string Verdict(Disk d, Endurance rating)
+        {
+            var notes = m.Issues.Where(item => item.Disk == d).Select(i => i.Text).ToList();
+            if (notes.Count == 0)
+            {
+                if (d.CriticalWarning == 0 && d.MediaErrors == 0 && d.Health == "Healthy")
+                    notes.Add("Сейчас критических сигналов и ошибок носителя нет.");
+                else notes.Add("Часть показателей недоступна. По имеющимся данным активных предупреждений нет.");
+            }
+            if (d.CriticalTempMinutes > 0)
+                notes.Add("За всё время диск насчитал " + Format.Count(d.CriticalTempMinutes) +
+                    " мин критического нагрева. Это исторический счётчик. Если он растёт, сверьте показания с утилитой производителя и проверьте охлаждение.");
+            else if (d.WarningTempMinutes > 0)
+                notes.Add("В прошлом диск нагревался до порога предупреждения. Следите, растёт ли счётчик при обычной работе.");
+            if (d.HotSensor - d.Temperature >= 15)
+                notes.Add("Один из дополнительных датчиков показывает " + Format.Temperature(d.HotSensor) +
+                    ". Обратите внимание на разницу с общей температурой под нагрузкой.");
+            if (d.ErrorLogEntries > 0 && d.MediaErrors == 0)
+                notes.Add("Записей в журнале контроллера " + Format.Count(d.ErrorLogEntries) + ". Они сами по себе не означают повреждение данных.");
+            if (d.UnsafeShutdowns > 0)
+                notes.Add("Нештатных отключений за всё время — " + Format.Count(d.UnsafeShutdowns) + ". Обратите внимание, если число растёт.");
+            if (rating.Percent.HasValue && d.Wear.HasValue && Math.Abs(rating.Percent.Value - d.Wear.Value) >= 15)
+                notes.Add("Доля записи и износ заметно расходятся. Контроллер оценивает износ по своей методике.");
+            return string.Join("\n", notes);
+        }
+
+        private void EditTbw(Disk d)
+        {
+            string key = Endurance.ModelKey(d);
+            if (key == null) return;
+            var input = Entry("Ресурс записи в терабайтах", 8);
+            var rating = Endurance.Get(d, Pref);
+            if (rating.Tbw > 0) input.Text = rating.Tbw.ToString();
+            var feedback = Paragraph("", Amber, 12);
+            var dialog = new Window { Title = "Пульс · Ресурс записи", Owner = this, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Surface, Width = Math.Min(380, Width),
+                SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize };
+            dialog.Resources.Add("Button", root.FindResource("Button"));
+            Action<int> set = number => {
+                if (number == 0) Pref.Extra.TbwOverrides.Remove(key);
+                else Pref.Extra.TbwOverrides[key] = number;
+                dialog.Close();
+                Save();
+                Details();
+            };
+            var actions = new UniformGrid { Columns = 2 };
+            var clear = ActionButton("По справочнику", () => set(0));
+            clear.Margin = new Thickness(0,0,4,0);
+            actions.Children.Add(clear);
+            var done = ActionButton("Применить", () => {
+                int n;
+                if (!int.TryParse(input.Text, out n) || n < 1 || n > 10000000)
+                    feedback.Text = "Введите число от 1 до 10 000 000.";
+                else set(n);
+            }, true);
+            done.IsDefault = true;
+            actions.Children.Add(done);
+            var body = Column(Paragraph(d.Model + " · " + Format.Amount(d.Size), Fore, 14),
+                Gap(Paragraph("Укажите TBW в ТБ из документации производителя. Значение применяется к дискам этой модели и ёмкости."),8),
+                Gap(input, 10), feedback, Gap(actions, 8));
+            body.Margin = new Thickness(16);
+            dialog.Content = body;
+            dialog.PreviewKeyDown += (s,e) => { if (e.Key == System.Windows.Input.Key.Escape) dialog.Close(); };
+            dialog.ShowDialog();
         }
     }
 }

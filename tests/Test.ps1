@@ -4,15 +4,12 @@ $runtime = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319"
 $compiler = Join-Path $runtime 'csc.exe'
 $windowsBase = Join-Path $runtime 'WPF\WindowsBase.dll'
 $src = Split-Path -Path $PSScriptRoot -Parent
-$files = 'Health.cs', 'Metrics.cs', 'Storage.cs', 'Nvme.cs', 'Preferences.cs', 'Monitor.cs', 'Trends.cs', 'Report.cs', 'Advisor.cs', 'AiProfile.cs', 'Quota.cs', 'Analysis.cs' |
+$files = 'Health.cs', 'Metrics.cs', 'Storage.cs', 'Nvme.cs', 'Preferences.cs', 'Monitor.cs', 'Trends.cs', 'Report.cs',
+    'Advisor.cs', 'AiProfile.cs', 'Quota.cs', 'Analysis.cs', 'Endurance.cs', 'StorageEvents.cs', 'CredentialStore.cs',
+    'ExtraPrefs.cs', 'Network.cs', 'NetworkWatch.cs', 'Router.cs', 'HistoryLog.cs',
+    'SigningKey.cs', 'UpdateFeed.cs', 'UpdateInstaller.cs', 'UpdateManager.cs' |
     ForEach-Object { Join-Path $src $_ }
-$files += Join-Path $PSScriptRoot 'HealthTests.cs'
-$files += Join-Path $PSScriptRoot 'TrendTests.cs'
-$files += Join-Path $PSScriptRoot 'ReportTests.cs'
-$files += Join-Path $PSScriptRoot 'AdvisorTests.cs'
-$files += Join-Path $PSScriptRoot 'CompatibilityTests.cs'
-$files += Join-Path $PSScriptRoot 'ProfileTests.cs'
-$files += Join-Path $PSScriptRoot 'Tests.cs'
+$files += Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Select-Object -ExpandProperty FullName
 
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('PulsTests-' + [Guid]::NewGuid().ToString('N'))
 $exe = Join-Path $temp 'Tests.exe'

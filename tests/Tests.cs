@@ -144,6 +144,15 @@ internal static partial class Tests
             assertions += AdvisorTests.Run();
             assertions += CompatibilityTests.Run();
             assertions += ProfileTests.Run();
+            assertions += NetworkTests.Run();
+            assertions += RouterTests.Run();
+            assertions += NvmeLogTests.Run();
+            assertions += HistoryLogTests.Run();
+            assertions += StorageEventTests.Run();
+            assertions += InsightTests.Run();
+            assertions += UpdateFeedTests.Run();
+            assertions += UpdateSettingsTests.Run();
+            assertions += InstallerTests.Run();
             Console.WriteLine("PASS: {0} checks", assertions);
             return 0;
         }

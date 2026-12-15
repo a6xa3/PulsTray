@@ -153,9 +153,10 @@
       </StackPanel>
     </DockPanel>
     <Border Grid.Row="1" Margin="0,15,0,0" Background="#1B242F" CornerRadius="11" Padding="4">
-      <UniformGrid Columns="4" Height="31" KeyboardNavigation.DirectionalNavigation="Cycle">
+      <UniformGrid Columns="5" Height="31" TextElement.FontSize="12" KeyboardNavigation.DirectionalNavigation="Cycle">
         <RadioButton Name="HomeTab" Style="{StaticResource Tab}" Content="Обзор"/>
         <RadioButton Name="DiskTab" Style="{StaticResource Tab}" Content="SMART"/>
+        <RadioButton Name="NetworkTab" Style="{StaticResource Tab}" Content="Сеть"/>
         <RadioButton Name="AiTab" Style="{StaticResource Tab}" Content="Анализ"/>
         <RadioButton Name="PrefsTab" Style="{StaticResource Tab}" Content="Настройки"/>
       </UniformGrid>

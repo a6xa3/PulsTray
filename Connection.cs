@@ -71,33 +71,75 @@ namespace Puls
             var feedback = Paragraph("", Amber, 12);
             var key = keyEntry = new PasswordBox { Background = Surface, Foreground = Fore,
                 CaretBrush = Mint, BorderBrush = Track, Padding = new Thickness(8, 6, 8, 6), MaxLength = 4096 };
-            AutomationProperties.SetName(key, "Ключ API для текущего сеанса");
+            AutomationProperties.SetName(key, "Ключ API");
+            const string rememberText = "Запомнить ключ на этом ПК";
+            var remember = new CheckBox { Content = Text(rememberText), Cursor = System.Windows.Input.Cursors.Hand,
+                VerticalContentAlignment = VerticalAlignment.Center, IsChecked = false };
+            AutomationProperties.SetName(remember, rememberText);
+            remember.ToolTip = "Только для текущего пользователя Windows, выбранного сервиса и адреса API.";
             var keyLabel = Text("Ключ API", 13, Fore, true);
             var choices = new ListBox { Background = Surface, Foreground = Fore, BorderBrush = Track,
                 MaxHeight = 122, Visibility = Visibility.Collapsed, FontSize = 12 };
             ScrollViewer.SetHorizontalScrollBarVisibility(choices, ScrollBarVisibility.Disabled);
             AutomationProperties.SetName(choices, "Модели сервера");
             string provider = Pref.Ai.Provider;
-            bool reuse = !string.IsNullOrEmpty(Pref.Ai.SessionKey);
-            bool changing = false, filtering = false;
+            bool changing = false, filtering = false, entered = false, forget = false;
+            Func<bool> same = () => Pref.Ai.Provider == provider && Pref.Ai.BaseUrl == url.Text.Trim();
+            Func<bool> reuse = () => same() && !entered && !forget &&
+                (Pref.Ai.RememberKey || !string.IsNullOrEmpty(Pref.Ai.SessionKey));
+            Button clear = null;
             Action showKey = () => {
                 string variable = AiProfile.Default(provider).KeyName;
-                info.Text = reuse ? "Действует текущий ключ сеанса. Чтобы заменить, введите новый." :
-                    (variable == "" ? "Необязательно. Ключ действует до выхода из программы." :
-                    "Ключ действует до выхода. Если поле пустое, используется " + variable + ".");
+                bool saved = same() && Pref.Ai.RememberKey;
+                bool persist = remember.IsChecked == true;
+                clear.Content = forget && saved ? "Отменить удаление" :
+                    saved && !entered ? "Удалить ключ" : "Сбросить";
+                info.Foreground = Dim;
+                if (forget && saved)
+                    info.Text = "Ключ будет удалён после сохранения. Автоанализ отключится.";
+                else if (reuse() && Pref.Ai.KeyUnavailable)
+                {
+                    info.Foreground = Amber;
+                    info.Text = "Windows не вернула ключ. Введите новый или удалите сохранённый. Запросы заблокированы.";
+                }
+                else if (saved && !persist)
+                    info.Text = "После сохранения ключ останется только до выхода. Запись в Windows будет удалена.";
+                else if (reuse() && saved)
+                    info.Text = "Ключ хранится в диспетчере учётных данных Windows. Для замены введите новый.";
+                else if (persist)
+                    info.Text = "Ключ сохранится для вашей учётной записи в диспетчере учётных данных Windows.";
+                else if (reuse())
+                    info.Text = "Действует ключ сеанса. Чтобы заменить его, введите новый.";
+                else info.Text = entered || variable == "" ? "Ключ действует до выхода из программы." :
+                    "Если поле пустое, используется " + variable + ".";
             };
-            var clear = ActionButton("Сбросить", () => { reuse = false; key.Clear(); showKey(); });
+            remember.Click += (s, e) => {
+                if (remember.IsChecked == true) forget = false;
+                showKey();
+            };
+            clear = ActionButton("Сбросить", () => {
+                if (entered) key.Clear();
+                else forget = !forget;
+                remember.IsChecked = reuse() && Pref.Ai.RememberKey;
+                showKey();
+            });
             clear.Padding = new Thickness(8, 3, 8, 3);
             key.PasswordChanged += (s, e) => {
-                if (changing) return;
-                reuse = false;
+                if (changing || !editing) return;
+                bool hadEntry = entered;
+                using (var secret = key.SecurePassword) entered = secret.Length != 0;
+                forget = false;
+                if (same() && Pref.Ai.RememberKey && hadEntry != entered)
+                    remember.IsChecked = !entered;
                 showKey();
             };
 
-            Func<AiProfile> draft = () => new AiProfile {
-                Provider = provider, BaseUrl = url.Text.Trim().TrimEnd('/'), Model = model.Text.Trim(),
-                SessionKey = reuse && Pref.Ai.Provider == provider && Pref.Ai.BaseUrl == url.Text.Trim().TrimEnd('/')
-                    ? Pref.Ai.SessionKey : key.Password.Trim()
+            Func<AiProfile> draft = () => {
+                var p = reuse() ? Pref.Ai.Snapshot() : new AiProfile { SessionKey = key.Password };
+                p.Provider = provider;
+                p.BaseUrl = url.Text.Trim();
+                p.Model = model.Text.Trim();
+                return p;
             };
 
             Action<bool> filter = all => {
@@ -127,6 +169,8 @@ namespace Puls
             Button load = null;
             load = ActionButton("Загрузить модели", async () => {
                 if (listing != null) { StopListing(); load.Content = "Загрузить модели"; feedback.Text = ""; return; }
+                if (same() && Pref.Ai.KeyUnavailable && !entered)
+                { feedback.Text = "Введите новый ключ или сохраните удаление прежнего."; return; }
                 var connection = draft();
                 string invalid = connection.Validate(false);
                 if (invalid != null) { feedback.Text = invalid; return; }
@@ -161,13 +205,21 @@ namespace Puls
                 filter(true);
                 feedback.Text = "";
             };
-            key.PasswordChanged += (s, e) => { if (!changing) resetList(); };
-            url.TextChanged += (s, e) => {
-                if (changing) return;
-                reuse = false;
+            clear.Click += (s, e) => resetList();
+            key.PasswordChanged += (s, e) => { if (!changing && editing) resetList(); };
+            Action resetKey = () => {
+                // Never carry an entered key, a pending request or consent to another endpoint.
+                entered = forget = false;
                 key.Clear();
+                remember.IsChecked = same() && Pref.Ai.RememberKey;
                 showKey();
                 resetList();
+            };
+            url.TextChanged += (s, e) => {
+                if (changing) return;
+                changing = true;
+                resetKey();
+                changing = false;
             };
             Action<AiProfile> choose = p => {
                 changing = true;
@@ -183,17 +235,14 @@ namespace Puls
                 url.IsReadOnly = p.KeyName != "";
                 url.Foreground = url.IsReadOnly ? Dim : Fore;
                 model.Text = p.Model;
-                key.Clear();
-                showKey();
-                resetList();
+                resetKey();
                 changing = false;
             };
             foreach (string id in AiProfile.Providers)
             {
                 var button = ActionButton(id, () => {
                     if (id == provider) return;
-                    reuse = false;
-                    choose(AiProfile.Default(id));
+                    choose(id == Pref.Ai.Provider ? Pref.Ai : AiProfile.Default(id));
                 });
                 button.Margin = new Thickness(2);
                 button.Padding = new Thickness(3, 7, 3, 7);
@@ -205,6 +254,7 @@ namespace Puls
             content.Children.Add(Gap(url, 5));
             content.Children.Add(Gap(Row(keyLabel, clear), 10));
             content.Children.Add(Gap(key, 5));
+            content.Children.Add(Gap(remember, 8));
             content.Children.Add(Gap(info, 4));
             content.Children.Add(Gap(Row(Text("Модель", 13, Fore, true), load), 9));
             content.Children.Add(Gap(model, 5));
@@ -219,11 +269,20 @@ namespace Puls
                 string invalid = p.Validate(true);
                 if (invalid != null) { feedback.Text = invalid; return; }
                 var old = Pref.Ai;
-                if (old.Provider != p.Provider || old.BaseUrl != p.BaseUrl || old.Model != p.Model || old.SessionKey != p.SessionKey)
-                    Pref.AutoAi = false;
-                Pref.Ai = p;
+                bool persist = remember.IsChecked == true;
+                if (old.RememberKey && (!persist || !same() || old.SessionKey != p.SessionKey))
+                {
+                    string change = persist ? "Заменить сохранённый ключ?" : "Удалить сохранённый ключ?";
+                    if (MessageBox.Show(this, change + "\n\nБудет удалена прежняя запись для " + old.Provider +
+                        " в диспетчере учётных данных Windows. Автоанализ отключится.",
+                        "Ключ API", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+                        != MessageBoxResult.Yes) return;
+                }
+                if (listing != null) resetList();
+                string problem = Pref.SaveConnection(p, persist, CredentialStore.Windows, Pref.Save);
+                if (problem != null) { feedback.Text = problem; feedback.BringIntoView(); return; }
                 ai.Error = null;
-                Save();
+                m.Publish(false);
                 finish();
             }, true);
             back.Margin = new Thickness(0, 0, 4, 0);

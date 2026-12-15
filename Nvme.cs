@@ -11,6 +11,10 @@ namespace Puls
         public int? WarningTemperature, CriticalTemperature;
         public long? PowerOnHours, MediaErrors;
         public long? DataUnitsRead, DataUnitsWritten, PowerCycles, UnsafeShutdowns;
+        public long? HostReadCommands, HostWriteCommands, ControllerBusyMinutes, ErrorLogEntries;
+        public long? WarningTempMinutes, CriticalTempMinutes;
+        public long? ThermalTransitions1, ThermalTransitions2, ThermalSeconds1, ThermalSeconds2;
+        public int? HotSensor, SensorCount;
     }
 
     internal static class Nvme
@@ -101,9 +105,11 @@ namespace Puls
             using (var disk = OpenDisk(diskNumber))
             {
                 if (disk.IsInvalid) return info;
-                if (!ReadHealth(disk, AdapterProtocol, info))
-                    ReadHealth(disk, DeviceProtocol, info);
-                ReadThresholds(disk, info);
+                byte[] health = Query(disk, AdapterProtocol, LogPage, Smart, 512);
+                if (!ValidHealth(health)) health = Query(disk, DeviceProtocol, LogPage, Smart, 512);
+                byte[] identify = Query(disk, AdapterProtocol, Identify, Controller, 4096);
+                try { ParseHealth(health, identify, info); }
+                finally { if (identify != null) Array.Clear(identify, 0, identify.Length); }
                 if (!info.Temperature.HasValue || !info.WarningTemperature.HasValue
                     || !info.CriticalTemperature.HasValue)
                 {
@@ -137,15 +143,33 @@ namespace Puls
             return data;
         }
 
-        private static bool ReadHealth(SafeFileHandle disk, int property, NvmeInfo info)
+        private static bool ValidHealth(byte[] data)
         {
-            byte[] data = Query(disk, property, LogPage, Smart, 512);
-            if (data == null) return false;
-            const int start = HeaderSize;
+            if (data == null || data.Length != HeaderSize + 512) return false;
             // Some bridges return a dummy page of zeroes or FF bytes.
-            int i = start;
-            while (i < data.Length && data[i] == data[start]) i++;
-            if (i == data.Length) return false;
+            for (int i = HeaderSize + 1; i < data.Length; i++)
+                if (data[i] != data[HeaderSize]) return true;
+            return false;
+        }
+
+        // Offsets below are relative to the payload, after the Windows descriptor.
+        // NVMe Base Specification 2.3, figures 210 (SMART) and 328 (Identify).
+        internal static void ParseHealth(byte[] data, byte[] identify, NvmeInfo info)
+        {
+            const int start = HeaderSize;
+            uint version = 0;
+            bool thermalManagement = false;
+            if (identify != null && identify.Length == HeaderSize + 4096)
+            {
+                version = BitConverter.ToUInt32(identify, start + 80);
+                if (version >= 0x00030000) version = 0;
+                if (version >= 0x00010200)
+                    SetThresholds(info, BitConverter.ToUInt16(identify, start + 266) - 273,
+                        BitConverter.ToUInt16(identify, start + 268) - 273);
+                // HCTMA bit 0 marks support for host-controlled thermal management.
+                thermalManagement = version >= 0x00010300 && BitConverter.ToUInt16(identify, start + 322) == 1;
+            }
+            if (!ValidHealth(data)) return;
 
             // nvme.h: NVME_HEALTH_INFO_LOG. PercentageUsed can exceed 100.
             info.CriticalWarning = data[start];
@@ -156,11 +180,53 @@ namespace Puls
             // Each raw DataUnit represents 1000 blocks of 512 bytes.
             info.DataUnitsRead = Counter(data, start + 32);
             info.DataUnitsWritten = Counter(data, start + 48);
+            info.HostReadCommands = Counter(data, start + 64);
+            info.HostWriteCommands = Counter(data, start + 80);
+            info.ControllerBusyMinutes = Counter(data, start + 96);
             info.PowerCycles = Counter(data, start + 112);
             info.PowerOnHours = Counter(data, start + 128);
             info.UnsafeShutdowns = Counter(data, start + 144);
             info.MediaErrors = Counter(data, start + 160);
-            return true;
+            info.ErrorLogEntries = Counter(data, start + 176);
+
+            if (version < 0x00010200) return;
+            // These counters are forced to zero if their respective thresholds
+            // are absent. A generic Windows temperature limit is not sufficient.
+            if (info.CriticalTemperature.HasValue)
+            {
+                if (info.WarningTemperature.HasValue)
+                    info.WarningTempMinutes = TemperatureMinutes(data, start + 192);
+                info.CriticalTempMinutes = TemperatureMinutes(data, start + 196);
+            }
+            int count = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                int? sensor = Celsius(BitConverter.ToUInt16(data, start + 200 + 2 * i) - 273);
+                if (!sensor.HasValue) continue;
+                count++;
+                if (!info.HotSensor.HasValue || sensor > info.HotSensor) info.HotSensor = sensor;
+            }
+            if (count > 0) info.SensorCount = count;
+            if (!thermalManagement) return;
+            info.ThermalTransitions1 = ThermalCounter(data, start + 216);
+            info.ThermalTransitions2 = ThermalCounter(data, start + 220);
+            info.ThermalSeconds1 = ThermalCounter(data, start + 224);
+            info.ThermalSeconds2 = ThermalCounter(data, start + 228);
+        }
+
+        private static long? TemperatureMinutes(byte[] data, int offset)
+        {
+            // An all-ones minute field would imply over eight millennia of operation.
+            uint value = BitConverter.ToUInt32(data, offset);
+            return value == UInt32.MaxValue ? (long?)null : value;
+        }
+
+        private static long? ThermalCounter(byte[] data, int offset)
+        {
+            // Zero means "never" OR "not implemented". A saturated counter
+            // stays at FFFFFFFFh; use an unsigned read so it never becomes -1.
+            uint value = BitConverter.ToUInt32(data, offset);
+            return value == 0 ? (long?)null : value;
         }
 
         private static long? Counter(byte[] data, int offset)
@@ -169,17 +235,6 @@ namespace Puls
             long value = BitConverter.ToInt64(data, offset);
             if (value < 0 || BitConverter.ToUInt64(data, offset + 8) != 0) return null;
             return value;
-        }
-
-        private static void ReadThresholds(SafeFileHandle disk, NvmeInfo info)
-        {
-            // NVME_IDENTIFY_CONTROLLER_DATA: WCTEMP and CCTEMP in Kelvin.
-            byte[] data = Query(disk, AdapterProtocol, Identify, Controller, 4096);
-            if (data == null) return;
-            int warning = BitConverter.ToUInt16(data, HeaderSize + 266) - 273;
-            int critical = BitConverter.ToUInt16(data, HeaderSize + 268) - 273;
-            Array.Clear(data, 0, data.Length);
-            SetThresholds(info, warning, critical);
         }
 
         private static void SetThresholds(NvmeInfo info, int warning, int critical)

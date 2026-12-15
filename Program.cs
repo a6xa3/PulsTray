@@ -13,8 +13,8 @@ using Drawing = System.Drawing;
 [assembly: AssemblyTitle("Пульс")]
 [assembly: AssemblyProduct("Пульс")]
 [assembly: AssemblyDescription("Мониторинг компьютера и накопителей")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace Puls
 {
@@ -41,6 +41,11 @@ namespace Puls
         {
             Thread.CurrentThread.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
             Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("ru-RU");
+            if (args.Length != 0 && args[0] == "--upgrade")
+            {
+                if (!UpdateManager.Confirm(args)) return;
+                args = new[] { "--tray" };
+            }
             int pid;
             if (args.Length == 2 && args[0] == "--handoff" && int.TryParse(args[1], out pid) && pid > 0)
             {
@@ -76,6 +81,9 @@ namespace Puls
         {
             base.OnStartup(e);
             analysis = new Analysis(monitor);
+            monitor.Updates = new UpdateManager(monitor.Pref,
+                () => !closing && !analysis.Busy && !monitor.Net.Polling && (window == null || !window.HasDraft),
+                () => window == null || !window.IsVisible, () => Shutdown());
             analysis.Changed += () => {
                 if (window != null && window.IsVisible) window.AnalysisUpdated();
                 if (!closing && analysis.Automatic && !analysis.Busy && analysis.Text != null && monitor.Pref.Notify)
@@ -92,6 +100,7 @@ namespace Puls
             menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Открыть Пульс", null, (s, a) => Open(0));
             menu.Items.Add("Показатели SMART", null, (s, a) => Open(1));
+            menu.Items.Add("Сеть и роутер", null, (s, a) => Open(4));
             refresh = new Forms.ToolStripMenuItem("Обновить диски", null, (s, a) => monitor.Scan());
             menu.Items.Add(refresh);
             menu.Items.Add("Анализ с ИИ", null, (s, a) => Open(2));
@@ -168,6 +177,7 @@ namespace Puls
             if (showRequest != null) showRequest.Unregister(null);
             monitor.Changed -= Update;
             if (analysis != null) analysis.Dispose();
+            if (monitor.Updates != null) monitor.Updates.Dispose();
             monitor.Dispose();
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             if (menu != null) menu.Dispose();

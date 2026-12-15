@@ -56,6 +56,19 @@ namespace Puls
         private bool sampling, stopped;
         private DateTime previousSample, scanStarted;
         internal readonly Preferences Pref = Preferences.Load();
+        internal readonly NetworkWatch Net;
+        internal readonly HistoryLog Journal = new HistoryLog();
+        internal UpdateManager Updates { get; set; }
+        internal StorageEvents Events;
+        internal string Baseline = "";
+        private string historyGroup = "";
+        private DateTime historyRead;
+        private DateTime nextEventRead;
+        private bool readingEvents;
+        internal Monitor()
+        {
+            Net = new NetworkWatch(Pref.Extra);
+        }
         internal readonly List<Sample> History = new List<Sample>();
         internal Sample Current = new Sample();
         internal StorageState StorageData;
@@ -100,6 +113,17 @@ namespace Puls
             var elapsed = DateTime.UtcNow - LastScan;
             if (elapsed.TotalSeconds >= Pref.Poll || elapsed.TotalSeconds < 0) Scan();
             if (!sampling) SampleSystem();
+            Net.Tick();
+            if (!readingEvents && DateTime.UtcNow >= nextEventRead) ReadEvents();
+        }
+
+        private async void ReadEvents()
+        {
+            readingEvents = true;
+            try { Events = await Task.Run(() => StorageEvents.Read()); }
+            catch (Exception) { Events = new StorageEvents(); }
+            finally { readingEvents = false; nextEventRead = DateTime.UtcNow.AddMinutes(15); }
+            if (!stopped && Changed != null) Changed(true);
         }
 
         private async void SampleSystem()
@@ -118,6 +142,7 @@ namespace Puls
             if (History.Count > 31) History.RemoveAt(0);
             health.Observe(Pref.LoadAlerts ? sample : null, now);
             Publish(false);
+            if (IsCurrent && History.Count > 1) Journal.Record(this);
         }
 
         internal async void Scan()
@@ -132,17 +157,41 @@ namespace Puls
             if (stopped) return;
             LastScan = DateTime.UtcNow;
             StorageData = data;
+            if (Pref.Extra.KeepHistory) ReadHistory(data);
             Trends.Observe(data, LastScan);
             Scanning = false;
             Publish(true);
+        }
+
+        private async void ReadHistory(StorageState state)
+        {
+            string group = string.Join("|", state.Disks.Select(d => d.HistoryToken + "/" + d.Size + "/" + d.Number));
+            if (group == historyGroup && DateTime.UtcNow >= historyRead &&
+                DateTime.UtcNow - historyRead < TimeSpan.FromMinutes(15)) return;
+            if (group != historyGroup) Baseline = "";
+            historyGroup = group;
+            DateTime started = historyRead = DateTime.UtcNow;
+            string report = await Task.Run(() => HistoryLog.ForAi(state));
+            if (!stopped && started == historyRead && Pref.Extra.KeepHistory) Baseline = report;
         }
 
         internal void Publish(bool refresh)
         {
             if (!Pref.LoadAlerts) health.Observe(null, DateTime.UtcNow);
             Issues = health.Evaluate(StorageData, Pref.SsdLimit, Pref.HddLimit, Pref.FreeLimit);
+            Issues.AddRange(Net.Signals());
             if (StorageData != null)
+            {
                 Issues.AddRange(Trends.Evaluate(StorageData, Pref.SsdLimit, Pref.HddLimit, Pref.FreeLimit));
+                foreach (var d in StorageData.Disks)
+                {
+                    if (!d.DataUnitsWritten.HasValue) continue;
+                    var rating = Endurance.Get(d, Pref);
+                    if (rating.Percent >= 90 && !(d.Wear >= 90))
+                        Issues.Add(new Issue { Key = "tbw/" + d.Number + "/" + d.Model, Disk = d, Level = 1,
+                            Text = Format.Name(d) + " — записано " + rating.Share + " от TBW. Проверьте копию данных и условия гарантии." });
+                }
+            }
             if (Issues.Count > 1) Issues = Issues.OrderByDescending(i => i.Level).ToList();
             if (Changed != null) Changed(refresh);
         }
@@ -150,6 +199,7 @@ namespace Puls
         public void Dispose()
         {
             stopped = true;
+            Net.Stop();
             timer.Stop();
             timer.Tick -= Tick;
             // Do not block shutdown on a slow performance counter provider.

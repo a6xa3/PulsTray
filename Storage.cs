@@ -18,6 +18,7 @@ namespace Puls
 
     internal sealed class Disk
     {
+        internal string HistoryToken = "";
         public int Number = -1;
         public string Model = "", Bus = "", Media = "", Health = "Unknown", Letters = "";
         public ulong Size;
@@ -25,6 +26,10 @@ namespace Puls
         public int? WarningTemperature, CriticalTemperature;
         public long? PowerOnHours, MediaErrors, ReadErrorsUncorrected, WriteErrorsUncorrected;
         public long? DataUnitsRead, DataUnitsWritten, PowerCycles, UnsafeShutdowns;
+        public long? HostReadCommands, HostWriteCommands, ControllerBusyMinutes, ErrorLogEntries;
+        public long? WarningTempMinutes, CriticalTempMinutes;
+        public long? ThermalTransitions1, ThermalTransitions2, ThermalSeconds1, ThermalSeconds2;
+        public int? HotSensor, SensorCount;
     }
 
     internal sealed class Volume
@@ -101,6 +106,8 @@ namespace Puls
             foreach (Device source in physical)
             {
                 Disk disk = source.Disk;
+                if (!String.IsNullOrEmpty(source.Id))
+                    disk.HistoryToken = ExtraPrefs.Hash("history-disk-v1/" + source.Id);
                 if (disk.Number >= 0)
                 {
                     if (disk.Bus == "") disk.Bus = BusName(Nvme.BusType(disk.Number));
@@ -232,7 +239,11 @@ namespace Puls
 
         private static void ReadNvme(Disk disk)
         {
-            NvmeInfo info = Nvme.Read(disk.Number);
+            ApplyNvme(disk, Nvme.Read(disk.Number));
+        }
+
+        internal static void ApplyNvme(Disk disk, NvmeInfo info)
+        {
             disk.Temperature = info.Temperature;
             disk.Wear = info.Wear;
             disk.CriticalWarning = info.CriticalWarning;
@@ -246,6 +257,18 @@ namespace Puls
             disk.DataUnitsWritten = info.DataUnitsWritten;
             disk.PowerCycles = info.PowerCycles;
             disk.UnsafeShutdowns = info.UnsafeShutdowns;
+            disk.HostReadCommands = info.HostReadCommands;
+            disk.HostWriteCommands = info.HostWriteCommands;
+            disk.ControllerBusyMinutes = info.ControllerBusyMinutes;
+            disk.ErrorLogEntries = info.ErrorLogEntries;
+            disk.WarningTempMinutes = info.WarningTempMinutes;
+            disk.CriticalTempMinutes = info.CriticalTempMinutes;
+            disk.HotSensor = info.HotSensor;
+            disk.SensorCount = info.SensorCount;
+            disk.ThermalTransitions1 = info.ThermalTransitions1;
+            disk.ThermalTransitions2 = info.ThermalTransitions2;
+            disk.ThermalSeconds1 = info.ThermalSeconds1;
+            disk.ThermalSeconds2 = info.ThermalSeconds2;
         }
 
         private static void ReadCounters(List<Device> devices)

@@ -14,6 +14,14 @@ namespace Puls
         public string BaseUrl = "https://openrouter.ai/api/v1";
         [NonSerialized, ScriptIgnore, System.Xml.Serialization.XmlIgnore]
         public string SessionKey = "";
+        internal string KeyReference = "";
+        internal bool RememberKey { get { return !string.IsNullOrEmpty(KeyReference); } }
+        internal bool KeyUnavailable
+        {
+            get { return RememberKey && (!ValidKey(SessionKey) || !CredentialStore.Matches(this)); }
+        }
+
+        internal AiProfile Snapshot() { return (AiProfile)MemberwiseClone(); }
 
         internal static AiProfile Default(string provider)
         {
@@ -101,7 +109,7 @@ namespace Puls
             return true;
         }
 
-        internal string Validate(bool needModel)
+        internal string Validate(bool needModel, bool settingsOnly = false)
         {
             if (Array.IndexOf(Providers, Provider) < 0) return "Выберите сервис ИИ.";
             bool local;
@@ -112,6 +120,8 @@ namespace Puls
             if ((Provider == "Ollama" || Provider == "LM Studio") && !local)
                 return "Для удалённого сервера выберите «Другой» и укажите HTTPS-адрес.";
             if (needModel && !ValidModel(Model)) return "Выберите модель или введите её идентификатор.";
+            if (!settingsOnly && KeyUnavailable)
+                return "Сохранённый ключ недоступен. Введите новый ключ или удалите сохранённый.";
             if (!string.IsNullOrEmpty(SessionKey) &&
                 (!ValidKey(SessionKey) || BaseUrl.Contains(SessionKey) ||
                 (Model != null && Model.Contains(SessionKey)))) return "Проверьте ключ и поля подключения.";

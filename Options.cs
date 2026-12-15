@@ -1,6 +1,8 @@
 using System;
 using System.ComponentModel;
 using System.Linq;
+using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -13,6 +15,18 @@ namespace Puls
     {
         private string preview, previewLegend;
         private DateTime previewTime;
+        private bool showingHistory;
+        private int historyRequest;
+        private TextBlock versionNote;
+        private Button versionButton;
+
+        private void UpdateVersionDisplay()
+        {
+            if (versionNote == null || m.Updates == null) return;
+            versionNote.Text = m.Updates.Message;
+            versionButton.Content = m.Updates.ButtonLabel;
+            versionButton.IsEnabled = !m.Updates.Busy;
+        }
 
         private void Save()
         {
@@ -93,6 +107,12 @@ namespace Puls
                 Gap(Switch("Следить за нагрузкой", Pref.LoadAlerts, on => { Pref.LoadAlerts = on; Save(); },
                     "ЦП или память от 95% в течение минуты"), 10)
             ), null, 8, 12));
+            Section("История");
+            content.Children.Add(Card(Column(
+                Switch("Сохранять показатели", Pref.Extra.KeepHistory, on => { Pref.Extra.KeepHistory = on; Save(); },
+                    "Раз в минуту в CSV на этом ПК. Сегодня и шесть предыдущих дней."),
+                Gap(ActionButton("Посмотреть историю", () => { Select(2); HistoryPage(7); }), 8)
+            )));
             Section("Диски");
             content.Children.Add(Card(Column(
                 Step("Проверять каждые", () => Pref.Poll, n => Pref.Poll = n, 30, 300, " с", new[] { 30, 60, 120, 300 }),
@@ -101,6 +121,14 @@ namespace Puls
                 Gap(Step("Остаток места", () => Pref.FreeLimit, n => Pref.FreeLimit = n, 3, 30, "%"), 6),
                 Gap(Paragraph("Учитывается и более низкий порог самого диска. Критический остаток места — 3%.", Dim, 12), 6)
             ), null, 8, 12));
+            Section("Обновления", "Пульс " + UpdateManager.Version.ToString(3));
+            versionNote = Paragraph("", Dim, 12);
+            versionButton = ActionButton("Проверить обновления", () => { if (m.Updates != null) m.Updates.Manual(); });
+            UpdateVersionDisplay();
+            content.Children.Add(Card(Column(Switch("Обновлять автоматически", Pref.Extra.AutoUpdate,
+                on => { Pref.Extra.AutoUpdate = on; Save(); },
+                "Стабильные версии с GitHub. Проверка раз в сутки. Установка в трее с перезапуском и сохранением настроек."),
+                Gap(versionButton, 8), Gap(versionNote, 6))));
             bool admin = Preferences.Elevated;
             Section("Доступ к датчикам", admin ? "Администратор" : "Обычные права");
             if (admin) content.Children.Add(Gap(Paragraph("При следующем обычном запуске права останутся стандартными.", Dim, 12), 6));
@@ -125,6 +153,43 @@ namespace Puls
             if (page == 2) AnalysisPage();
         }
 
+        private async void HistoryPage(int days)
+        {
+            showingHistory = true;
+            int request = ++historyRequest;
+            content.Children.Clear();
+            scroll.ScrollToHome();
+            var buttons = new UniformGrid { Columns = 3 };
+            foreach (var n in new[] { 1, 7, 0 })
+            {
+                var button = ActionButton(n == 1 ? "Сегодня" : n == 7 ? "7 дней" : "Назад", () => {
+                    if (n == 0) Select(2); else HistoryPage(n);
+                }, days == n);
+                button.Margin = new Thickness(2);
+                buttons.Children.Add(button);
+            }
+            content.Children.Add(Gap(buttons, 11));
+            Section("История на этом ПК", Pref.Extra.KeepHistory ? "Раз в минуту" : "Запись выключена");
+            var info = Paragraph("Читаю историю…", Fore);
+            content.Children.Add(Card(info));
+            if (!string.IsNullOrEmpty(m.Journal.Error)) content.Children.Add(Card(Paragraph(m.Journal.Error, Amber)));
+            var status = Paragraph("CSV можно открыть в Excel. Ключи, имена устройств и адреса в историю не входят.", Dim, 12);
+            content.Children.Add(Gap(status, 9));
+            content.Children.Add(Gap(ActionButton("Открыть папку с CSV", () => {
+                try
+                {
+                    if (!Directory.Exists(HistoryLog.Folder)) { status.Text = "Дождитесь первого замера с включённой записью."; return; }
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(HistoryLog.Folder) { UseShellExecute = true });
+                }
+                catch (Exception) { status.Text = "Не удалось открыть папку истории."; }
+            }), 10));
+            var state = m.StorageData;
+            string value;
+            try { value = await Task.Run(() => HistoryLog.Summary(state, days)); }
+            catch (Exception) { value = "Не удалось прочитать сохранённые замеры."; }
+            if (showingHistory && request == historyRequest) info.Text = value;
+        }
+
         private void UpdateLocal()
         {
             if (localText == null) return;
@@ -140,7 +205,7 @@ namespace Puls
 
         private void AnalysisPage()
         {
-            if (editing) return;
+            if (editing || showingHistory) return;
             content.Children.Clear();
             var profile = Pref.Ai;
             bool ready = Advisor.Ready(profile);
@@ -205,10 +270,11 @@ namespace Puls
                 Pref.AutoAi = on;
                 Save();
             }, "До 8 автозапросов за 24 часа, не чаще раза в 15 минут." +
-               (string.IsNullOrEmpty(profile.SessionKey) ? "" : " Только в этом сеансе."), ready || Pref.AutoAi), 12));
-            controls.Children.Add(Gap(Paragraph("Модель получит показатели и их изменения без имён, файлов и серийных номеров. " +
+               (string.IsNullOrEmpty(profile.SessionKey) || profile.RememberKey ? "" : " Только в этом сеансе."), ready || Pref.AutoAi), 12));
+            controls.Children.Add(Gap(Paragraph("В запрос войдут показатели ПК и сети, сводка событий и доступная история за 7 дней. Без адресов, имён и файлов. " +
                 PriceNote(profile), Dim, 12), 9));
-            if (!ready) controls.Children.Add(Gap(Paragraph("Настройте подключение для анализа с ИИ. Локальная проверка уже работает.", Amber, 12), 9));
+            if (!ready) controls.Children.Add(Gap(Paragraph(profile.KeyUnavailable ? "Сохранённый ключ недоступен. Введите его заново в настройках подключения." :
+                "Настройте подключение для анализа с ИИ. Локальная проверка уже работает.", Amber, 12), 9));
             if (ai.Busy)
             {
                 controls.Children.Add(Gap(Text("Жду ответа от модели…", 13, Mint, true), 10));
@@ -228,6 +294,21 @@ namespace Puls
             }
             content.Children.Add(Card(controls));
             if (!string.IsNullOrEmpty(ai.Error)) content.Children.Add(Card(Paragraph(ai.Error, Amber), shades[2]));
+            Section("Дополнительная проверка", "7 дней");
+            var hidden = Column(Paragraph(m.Events == null ? "Читаю системный журнал…" : m.Events.Summary(),
+                m.Events != null && m.Events.Count > 0 ? Amber : Dim));
+            if (m.StorageData != null)
+                foreach (var disk in m.StorageData.Disks.OrderBy(d => d.Letters))
+                {
+                    var rating = Endurance.Get(disk, Pref);
+                    if (rating.Percent.HasValue)
+                        hidden.Children.Add(Gap(Paragraph(Format.Name(disk) + "   " + Format.Units(disk.DataUnitsWritten) +
+                            " из " + Format.Count(rating.Tbw, " ТБ") + "   ·   " + rating.Share, Fore), 7));
+                    if (disk.CriticalTempMinutes > 0)
+                        hidden.Children.Add(Gap(Paragraph(Format.Name(disk) + "   Диск сообщает о сильном нагреве в прошлом. Следите за изменением счётчика на вкладке SMART.", Amber, 12), 6));
+                }
+            hidden.Children.Add(Gap(ActionButton("Открыть историю показателей", () => HistoryPage(7)), 10));
+            content.Children.Add(Card(hidden));
         }
     }
 }

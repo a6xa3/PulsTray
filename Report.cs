@@ -14,12 +14,14 @@ namespace Puls
 
         internal static string Data(Monitor m)
         {
-            return Data(m.Current, m.History, m.StorageData, m.Issues, m.Pref, m.Trends);
+            return Data(m.Current, m.History, m.StorageData, m.Issues, m.Pref, m.Trends, m.Net, m.Events,
+                m.Pref.Extra.KeepHistory ? m.Baseline : null);
         }
 
         // Build from allowed values only. Device strings and local issue messages are never copied.
         internal static string Data(Sample now, IList<Sample> history, StorageState state,
-            List<Issue> issues, Preferences pref, Trends trends)
+            List<Issue> issues, Preferences pref, Trends trends, NetworkWatch network = null, StorageEvents events = null,
+            string baseline = null)
         {
             var text = new StringBuilder();
             text.AppendLine("н/д — нет данных. Сигнал 0 — нет оповещения, 1 — внимание, 2 — критический.");
@@ -33,6 +35,9 @@ namespace Puls
                 text.AppendFormat(Culture, "Сигнал длительной нагрузки (≥95% в течение минуты) · ЦП {0}, ОЗУ {1}.",
                     Level(issues.Where(i => i.Key == "cpu")), Level(issues.Where(i => i.Key == "memory"))).AppendLine();
             else text.AppendLine("Контроль длительной нагрузки отключён.");
+            if (network != null) text.AppendLine(network.ForAi());
+            if (events != null) text.AppendLine("Журнал Windows, весь ПК. " + events.ForAi());
+            if (!string.IsNullOrEmpty(baseline)) text.AppendLine("Сводка за 7 дней по доступным замерам. " + baseline);
             if (state == null)
                 return text.Append("Опрос накопителей ещё не завершён.").ToString();
             if (!String.IsNullOrEmpty(state.Error)) text.AppendLine("Часть данных о дисках недоступна.");
@@ -55,6 +60,21 @@ namespace Puls
                     Count(d.MediaErrors), Count(d.ReadErrorsUncorrected), Count(d.WriteErrorsUncorrected));
                 text.AppendFormat(Culture, "Некорректные отключения {0}. Всего прочитано {1}, записано {2}.",
                     Count(d.UnsafeShutdowns), Gigabytes(d.DataUnitsRead), Gigabytes(d.DataUnitsWritten)).AppendLine();
+                var rate = Endurance.Get(d, pref);
+                if (rate.Tbw > 0) text.AppendFormat(Culture, "Ресурс записи {0} ТБ ({1}), использовано {2}. ",
+                    rate.Tbw, rate.Manual ? "введено вручную" : "сопоставлено по модели и ёмкости", rate.Share);
+                if (d.HostReadCommands != null || d.HostWriteCommands != null)
+                    text.AppendFormat(Culture, "Команд чтения {0}, записи {1}. Средний запрос {2} / {3}. Запись за 24 часа наработки {4}. Контроллер занят {5} времени. ",
+                        Count(d.HostReadCommands), Count(d.HostWriteCommands),
+                        Endurance.RequestSize(d.DataUnitsRead, d.HostReadCommands),
+                        Endurance.RequestSize(d.DataUnitsWritten, d.HostWriteCommands),
+                        Endurance.Rate(d.DataUnitsWritten, d.PowerOnHours), Endurance.Busy(d));
+                if (d.Bus == "NVMe" || d.ErrorLogEntries.HasValue)
+                    text.AppendFormat(Culture, "Записей в журнале контроллера {0}. Самый горячий датчик {1}. " +
+                        "История нагрева со слов контроллера (мин) — предупреждение {2}, критический {3}. Переходов терморегуляции T1/T2 {4}/{5}.",
+                        Count(d.ErrorLogEntries), Format.Temperature(d.HotSensor), Count(d.WarningTempMinutes),
+                        Count(d.CriticalTempMinutes), Count(d.ThermalTransitions1), Count(d.ThermalTransitions2));
+                text.AppendLine();
             }
             if (state.Volumes.Count > 0) text.AppendFormat(Culture, "Порог свободного места {0}%.", pref.FreeLimit).AppendLine();
             for (int i = 0; i < Math.Min(MaxVolumes, state.Volumes.Count); i++)

@@ -46,10 +46,12 @@ namespace Puls
 
         private T Find<T>(string name) where T : FrameworkElement { return (T)root.FindName(name); }
         private Preferences Pref { get { return m.Pref; } }
+        internal bool HasDraft { get { return editing || editingRouter || preview != null || !IsEnabled; } }
 
         internal Dashboard(Monitor monitor, Analysis analysis, Action exit)
         {
             m = monitor;
+            if (m.Updates != null) m.Updates.Changed += UpdateVersionDisplay;
             ai = analysis;
             quit = exit;
             Title = "Пульс";
@@ -68,18 +70,26 @@ namespace Puls
             content = Find<StackPanel>("ContentPanel");
             alerts = Find<StackPanel>("Banners");
             scroll = Find<ScrollViewer>("Scroller");
-            tabs = new[] { "HomeTab", "DiskTab", "AiTab", "PrefsTab" }.Select(Find<RadioButton>).ToArray();
+            tabs = new[] { "HomeTab", "DiskTab", "AiTab", "PrefsTab", "NetworkTab" }.Select(Find<RadioButton>).ToArray();
+            m.Net.Changed += () => { if (IsVisible && page == 4 && !editingRouter) NetworkPage(false); };
             foreach (RadioButton tab in tabs) tab.Checked += (s, e) => {
                 if (!switching) Select(Array.IndexOf(tabs, (RadioButton)s));
             };
             Find<Button>("Dismiss").Click += (s, e) => Hide();
             Find<Button>("Refresh").Click += (s, e) => m.Scan();
             Button pin = Find<Button>("Pin");
-            pin.Click += (s, e) => {
-                Topmost = !Topmost;
+            Topmost = Pref.Extra.Pinned;
+            Action showPin = () => {
                 pin.Foreground = Topmost ? Mint : Dim;
                 pin.Content = Topmost ? "\uE77A" : "\uE718";
                 pin.ToolTip = Topmost ? "Открепить" : "Закрепить поверх окон";
+            };
+            showPin();
+            pin.Click += (s, e) => {
+                Topmost = !Topmost;
+                showPin();
+                Pref.Extra.Pinned = Topmost;
+                Save();
             };
             Find<StackPanel>("Drag").MouseLeftButtonDown += (s, e) => {
                 if (!IsVisible || dragging || e.ButtonState != MouseButtonState.Pressed) return;
@@ -98,7 +108,8 @@ namespace Puls
                 if (e.Key == Key.Tab && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
                 {
                     int step = (Keyboard.Modifiers & ModifierKeys.Shift) == 0 ? 1 : -1;
-                    Select((page + step + tabs.Length) % tabs.Length);
+                    var order = new[] { 0, 1, 4, 2, 3 };
+                    Select(order[(Array.IndexOf(order, page) + step + order.Length) % order.Length]);
                     tabs[page].Focus();
                     e.Handled = true;
                 }
@@ -171,6 +182,8 @@ namespace Puls
 
         private void Select(int tab)
         {
+            editingRouter = false;
+            showingHistory = false;
             if (tab != 2) CloseEditor();
             if (page != tab) preview = null;
             page = tab;
@@ -217,6 +230,7 @@ namespace Puls
                 if (page == 1) Details();
                 if (page == 2) AnalysisPage();
                 if (page == 3) Settings();
+                if (page == 4 && !editingRouter) NetworkPage(true);
                 content.Tag = page;
             }
             if (page == 0 && cpu != null)
