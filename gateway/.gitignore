@@ -1,7 +1,8 @@
 gateway.json
 devices.csv
 monitors.generated.json
-puls-gateway*
+/puls-gateway
+/puls-gateway-linux-*
 *.key
 *.crt
 *.pem

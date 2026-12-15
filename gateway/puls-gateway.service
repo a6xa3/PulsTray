@@ -1,0 +1,27 @@
+[Unit]
+Description=PulsTray device health relay to Uptime Kuma
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=puls-gateway
+Group=puls-gateway
+ExecStartPre=/usr/local/bin/puls-gateway -config /etc/puls-gateway/gateway.json -check
+ExecStart=/usr/local/bin/puls-gateway -config /etc/puls-gateway/gateway.json
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
