@@ -19,10 +19,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// Handshake reasons are logged by server goroutines after the client has already seen the failure.
+type lockedLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
 
 // Each run builds a private, ephemeral trust chain. No OS trust store changes.
 func issueMTLSCert(t *testing.T, serial int64, cn string, usage x509.ExtKeyUsage, ca *tls.Certificate) tls.Certificate {
@@ -65,7 +83,7 @@ func TestGatewayMutualTLS(t *testing.T) {
 	tokenA, tokenB := rand.Text(), rand.Text()
 	t.Setenv("PULS_MTLS_TEST_A_TOKEN", tokenA)
 	t.Setenv("PULS_MTLS_TEST_B_TOKEN", tokenB)
-	var logs bytes.Buffer
+	var logs lockedLog
 	original := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(original)
@@ -250,7 +268,26 @@ func TestGatewayMutualTLS(t *testing.T) {
 		post(&deviceA, 0, "", stamp+2, want)
 		delivered("A", "up", "OK")
 	}
-	if strings.Contains(logs.String(), tokenA) || strings.Contains(logs.String(), tokenB) || strings.Contains(logs.String(), "/api/push/") {
-		t.Fatal("upstream credentials appeared in gateway logs")
+	// An operator tells a certificate, enrollment, replay and Kuma failure apart from the log alone.
+	for _, reason := range []string{
+		"TLS: client sent no certificate", "TLS: client certificate is not issued by the device CA or lacks client usage",
+		"rejected: trusted certificate without an enrolled device ID", "rejected: heartbeat is not newer than the last accepted one",
+		"Kuma replied HTTP 404", "Kuma replied HTTP 302", "Kuma reply is not ok=true",
+	} {
+		for wait := 0; !strings.Contains(logs.String(), reason); wait++ {
+			if wait == 200 {
+				t.Fatalf("log does not explain: %s", reason)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	text := logs.String()
+	if strings.Count(text, "TLS: client certificate is not issued") != 1 {
+		t.Fatal("a repeated reason must be logged once a minute at most")
+	}
+	for _, private := range []string{tokenA, tokenB, "/api/push/", idA, idB, otherID, "127.0.0.1"} {
+		if strings.Contains(text, private) {
+			t.Fatal("credentials, device identities or peer addresses appeared in gateway logs")
+		}
 	}
 }

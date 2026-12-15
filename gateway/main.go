@@ -75,6 +75,40 @@ type heartbeat struct {
 	Agent  string   `json:"agentVersion"`
 }
 
+var (
+	noteMu   sync.Mutex
+	noteLast = map[string]time.Time{}
+)
+
+// note logs a fixed reason once a minute at most: the port is public. No address, identity, token or payload.
+func note(reason string) {
+	noteMu.Lock()
+	defer noteMu.Unlock()
+	if now := time.Now(); now.Sub(noteLast[reason]) >= time.Minute {
+		noteLast[reason] = now
+		log.Print(reason)
+	}
+}
+
+// handshakes maps net/http handshake errors to fixed reasons. The original lines carry peer addresses.
+type handshakes struct{}
+
+func (handshakes) Write(line []byte) (int, error) {
+	text := string(line)
+	switch {
+	case !strings.Contains(text, "TLS handshake error"):
+	case strings.Contains(text, "didn't provide a certificate"):
+		note("TLS: client sent no certificate")
+	case strings.Contains(text, "expired"):
+		note("TLS: client certificate expired or not yet valid")
+	case strings.Contains(text, "failed to verify certificate"):
+		note("TLS: client certificate is not issued by the device CA or lacks client usage")
+	case strings.Contains(text, "remote error"):
+		note("TLS: client refused the gateway certificate")
+	}
+	return len(line), nil
+}
+
 func validID(s string) bool {
 	return idPattern.MatchString(s) && s != "00000000-0000-0000-0000-000000000000"
 }
@@ -222,17 +256,24 @@ func (gw *gateway) push(ctx context.Context, token string, h heartbeat) bool {
 	res, e := gw.client.Do(req)
 	// HTTP error objects can contain a bearer URL. Never return or log them.
 	if e != nil {
+		note("Kuma request failed: unreachable, timed out or its certificate is not trusted")
 		return false
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		// Kuma answers 404 for a paused monitor and for an unknown token alike.
+		note("Kuma replied HTTP " + strconv.Itoa(res.StatusCode))
 		return false
 	}
 	data, e := io.ReadAll(io.LimitReader(res.Body, 1025))
 	var reply struct {
 		OK bool `json:"ok"`
 	}
-	return e == nil && len(data) <= 1024 && json.Unmarshal(data, &reply) == nil && reply.OK
+	if e != nil || len(data) > 1024 || json.Unmarshal(data, &reply) != nil || !reply.OK {
+		note("Kuma reply is not ok=true")
+		return false
+	}
+	return true
 }
 
 func peerID(state *tls.ConnectionState) string {
@@ -263,6 +304,7 @@ func (gw *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	target := gw.routes[peerID(r.TLS)]
 	if target == nil {
+		note("rejected: trusted certificate without an enrolled device ID or client usage")
 		deny(403)
 		return
 	}
@@ -279,17 +321,20 @@ func (gw *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	h, err := parse(data, now)
 	if err != nil {
+		note("rejected: malformed heartbeat or device clock off by more than 2 minutes")
 		deny(400)
 		return
 	}
 	target.mu.Lock()
 	if target.busy || now.Sub(target.lastTry) < 5*time.Second {
 		target.mu.Unlock()
+		note("rejected: heartbeats of one device less than 5 seconds apart")
 		deny(429)
 		return
 	}
 	if h.SentAt <= target.lastAccepted {
 		target.mu.Unlock()
+		note("rejected: heartbeat is not newer than the last accepted one")
 		deny(409)
 		return
 	}
@@ -304,7 +349,6 @@ func (gw *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	target.busy = false
 	target.mu.Unlock()
 	if !ok {
-		log.Print("Kuma did not acknowledge a heartbeat")
 		deny(502)
 		return
 	}
@@ -339,7 +383,7 @@ func server(path string) (*http.Server, error) {
 		return nil, invalid
 	}
 	return &http.Server{Addr: c.Listen, Handler: gw, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
-		MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0),
+		MaxHeaderBytes: 8192, ErrorLog: log.New(handshakes{}, "", 0),
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, ClientCAs: ca, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true}}, nil
 }
 

@@ -38,6 +38,23 @@ sudo systemctl status puls-gateway.service
 
 В сообщении кратко указываются нагрузка ЦП, занятая память, минимум свободного места в процентах, максимальные нагрев и износ, доля дисков с доступными показателями и коды проблем. Неизвестные значения отмечены прочерком. Поле ping не подменяется показателем нагрузки. Это сводка, а не временной ряд всех метрик. Для исторических графиков можно позднее добавить отдельный экспорт в Prometheus с ограниченным сроком хранения.
 
+## Журнал шлюза
+
+Служба Windows при любом отказе пишет одно событие 1005. Причину показывает журнал шлюза, `journalctl -u puls-gateway`. Одна причина пишется не чаще раза в минуту. Адресов, GUID устройств, токенов и содержимого сообщений в журнале нет.
+
+| Строка | Что проверить |
+| --- | --- |
+| `TLS: client sent no certificate` | Подключение без сертификата. Обычно это сканер порта |
+| `TLS: client certificate is not issued by the device CA or lacks client usage` | В `device-ca.pem` не тот CA, либо в сертификате ПК нет Client Authentication |
+| `TLS: client certificate expired or not yet valid` | Срок сертификата ПК и часы сервера |
+| `TLS: client refused the gateway certificate` | ПК не доверяет серверному сертификату или имя в адресе не совпадает с сертификатом |
+| `rejected: trusted certificate without an enrolled device ID or client usage` | GUID из сертификата нет в `devices`. Частая причина — Intune Device ID вместо Entra Device ID. Также субъект не из одного `CN` или нет Digital Signature |
+| `rejected: malformed heartbeat or device clock off by more than 2 minutes` | Часы ПК, затем версия агента |
+| `rejected: heartbeats of one device less than 5 seconds apart`, `rejected: heartbeat is not newer than the last accepted one` | Один сертификат на двух ПК, например после клонирования образа, либо часы ПК перевели назад |
+| `Kuma replied HTTP 404` | Монитор на паузе или токен в файле не совпадает с токеном монитора |
+| `Kuma request failed: unreachable, timed out or its certificate is not trusted` | Доступность `kumaOrigin` с сервера шлюза |
+| `Kuma reply is not ok=true` | По адресу `kumaOrigin` отвечает не Kuma |
+
 ## Контракт и границы доверия
 
 Входящий POST принимает строгое JSON-сообщение до 4096 байт. Устройство определяется только по проверенному клиентскому сертификату. Нужна синхронизация времени с отклонением не более двух минут. Повторные и устаревшие сообщения отбрасываются. Ограничения частоты и последний принятый момент хранятся в памяти процесса. Используйте один экземпляр шлюза на набор устройств или обеспечьте привязку устройств к экземплярам. Для отзыва доступа удалите соответствующий GUID из списка и перезапустите шлюз. Отдельной проверки отзыва сертификата по CRL/OCSP нет.
