@@ -46,6 +46,14 @@ $detect = [IO.File]::ReadAllText("$payload\Detect.ps1")
 $configured = $detect.Replace('[switch]$RequireConfigured = $false','[switch]$RequireConfigured = $true')
 if ($configured -ceq $detect) {throw 'Cannot prepare strict detection script.'}
 [IO.File]::WriteAllText("$out\Detect-Configured.ps1",$configured,[Text.UTF8Encoding]::new($true))
+# Deployment helpers and organization-specific settings stay outside the Intune payload.
+$setup = Join-Path $out 'deployment'
+$null = New-Item -ItemType Directory -Path "$setup\Intune","$setup\organization" -Force
+Copy-Item -LiteralPath "$out\Detect-Configured.ps1" -Destination "$setup\Intune"
+Copy-Item -LiteralPath "$PSScriptRoot\deployment\New-PulsDeployment.ps1" -Destination $setup
+foreach ($name in 'organization.example.json','devices.example.csv') {
+    Copy-Item -LiteralPath "$PSScriptRoot\deployment\organization\$name" -Destination "$setup\organization"
+}
 foreach($exe in 'Puls.exe','PulsAgent.exe') {
     if ((Get-Item -LiteralPath "$payload\$exe").VersionInfo.FileVersion -ne '1.3.0.0') {throw 'Unexpected application version.'}
 }

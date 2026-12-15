@@ -1,0 +1,12 @@
+{
+  "gateway": "https://gateway.example.org",
+  "kumaOrigin": "https://kuma.example.org",
+  "listen": ":8443",
+  "certificateFile": "/etc/puls-gateway/tls/fullchain.pem",
+  "privateKeyFile": "/etc/puls-gateway/tls/server.key",
+  "clientCaFile": "/etc/puls-gateway/tls/device-ca.pem",
+  "tokenDirectory": "/etc/puls-gateway/secrets",
+  "pilot": "Demo-01",
+  "monitorPrefix": "Puls · ",
+  "interval": 90
+}
