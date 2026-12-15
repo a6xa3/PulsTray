@@ -291,3 +291,89 @@ func TestGatewayMutualTLS(t *testing.T) {
 		}
 	}
 }
+
+func TestHandshakeReasons(t *testing.T) {
+	var logs lockedLog
+	original := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(original)
+	for line, reason := range map[string]string{
+		"http: TLS handshake error from 192.0.2.1:5: tls: client didn't provide a certificate":                                             "TLS: client sent no certificate",
+		"http: TLS handshake error from 192.0.2.1:5: tls: failed to verify certificate: x509: certificate has expired or is not yet valid": "TLS: client certificate expired or not yet valid",
+		"http: TLS handshake error from 192.0.2.1:5: tls: failed to verify certificate: x509: certificate signed by unknown authority":     "TLS: client certificate is not issued by the device CA or lacks client usage",
+		// The client's alert about OUR certificate. It must not read as a problem with the client's one.
+		"http: TLS handshake error from 192.0.2.1:5: remote error: tls: expired certificate":           "TLS: client refused the gateway certificate",
+		"http: TLS handshake error from 192.0.2.1:5: remote error: tls: unknown certificate authority": "TLS: client refused the gateway certificate",
+	} {
+		noteMu.Lock()
+		noteLast = map[string]time.Time{}
+		noteMu.Unlock()
+		before := logs.String()
+		handshakes{}.Write([]byte(line))
+		if got := strings.TrimSpace(strings.TrimPrefix(logs.String(), before)); !strings.HasSuffix(got, reason) || strings.Contains(got, "192.0.2.1") {
+			t.Errorf("%q logged as %q, want %q", line, got, reason)
+		}
+	}
+}
+
+// An ACME client replaces the files every two months. The gateway must pick the new pair up without a restart.
+func TestCertificateReload(t *testing.T) {
+	var logs lockedLog
+	original := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(original)
+	ca := issueMTLSCert(t, 1, "test root", 0, nil)
+	dir := t.TempDir()
+	crt, key := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	stamp := time.Now().Add(-time.Hour)
+	install := func(serial int64) {
+		t.Helper()
+		pair := issueMTLSCert(t, serial, "loopback", x509.ExtKeyUsageServerAuth, &ca)
+		private, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+		if err != nil {
+			t.Fatal("cannot encode ephemeral key")
+		}
+		// Key first, then the certificate, as an ACME client may be caught halfway.
+		stamp = stamp.Add(time.Minute)
+		for path, block := range map[string]*pem.Block{key: {Type: "PRIVATE KEY", Bytes: private}, crt: {Type: "CERTIFICATE", Bytes: pair.Leaf.Raw}} {
+			if os.WriteFile(path, pem.EncodeToMemory(block), 0600) != nil || os.Chtimes(path, stamp, stamp) != nil {
+				t.Fatal("cannot write test fixture")
+			}
+		}
+	}
+	served := func(k *keypair) int64 {
+		t.Helper()
+		pair, err := k.get(nil)
+		if err != nil || pair == nil {
+			t.Fatal("no certificate served")
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			t.Fatal("cannot parse served certificate")
+		}
+		return leaf.SerialNumber.Int64()
+	}
+	install(10)
+	k, err := loadKeypair(crt, key)
+	if err != nil || served(k) != 10 {
+		t.Fatal("initial certificate not served")
+	}
+	install(11)
+	if served(k) != 11 {
+		t.Fatal("renewed certificate not picked up")
+	}
+	stamp = stamp.Add(time.Minute)
+	if os.WriteFile(crt, []byte("half-written"), 0600) != nil || os.Chtimes(crt, stamp, stamp) != nil {
+		t.Fatal("cannot write test fixture")
+	}
+	if served(k) != 11 || !strings.Contains(logs.String(), "TLS: new gateway certificate cannot be loaded") {
+		t.Fatal("a broken renewal must keep the previous certificate and say so")
+	}
+	install(12)
+	if served(k) != 12 {
+		t.Fatal("gateway did not recover after a broken renewal")
+	}
+	if _, err := loadKeypair(crt, filepath.Join(dir, "missing.key")); err == nil {
+		t.Fatal("startup must fail without a usable pair")
+	}
+}

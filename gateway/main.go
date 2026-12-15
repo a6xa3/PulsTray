@@ -99,12 +99,13 @@ func (handshakes) Write(line []byte) (int, error) {
 	case !strings.Contains(text, "TLS handshake error"):
 	case strings.Contains(text, "didn't provide a certificate"):
 		note("TLS: client sent no certificate")
+	// First: the client's alert about the gateway certificate may say "expired" too.
+	case strings.Contains(text, "remote error"):
+		note("TLS: client refused the gateway certificate")
 	case strings.Contains(text, "expired"):
 		note("TLS: client certificate expired or not yet valid")
 	case strings.Contains(text, "failed to verify certificate"):
 		note("TLS: client certificate is not issued by the device CA or lacks client usage")
-	case strings.Contains(text, "remote error"):
-		note("TLS: client refused the gateway certificate")
 	}
 	return len(line), nil
 }
@@ -355,6 +356,36 @@ func (gw *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, "{\"ok\":true}")
 }
 
+// keypair re-reads the server certificate when its file changes: an ACME renewal must not need a restart.
+type keypair struct {
+	cert, key string
+	mu        sync.Mutex
+	stamp     time.Time
+	pair      *tls.Certificate
+}
+
+func loadKeypair(cert, key string) (*keypair, error) {
+	k := &keypair{cert: cert, key: key}
+	if k.get(nil); k.pair == nil {
+		return nil, invalid
+	}
+	return k, nil
+}
+
+func (k *keypair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if info, err := os.Stat(k.cert); err == nil && !info.ModTime().Equal(k.stamp) {
+		// A renewal caught halfway fails here and is retried on the next handshake.
+		if pair, err := tls.LoadX509KeyPair(k.cert, k.key); err == nil {
+			k.pair, k.stamp = &pair, info.ModTime()
+		} else if k.pair != nil {
+			note("TLS: new gateway certificate cannot be loaded, serving the previous one")
+		}
+	}
+	return k.pair, nil
+}
+
 func server(path string) (*http.Server, error) {
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) > 8<<20 {
@@ -373,7 +404,7 @@ func server(path string) (*http.Server, error) {
 	if err != nil {
 		return nil, invalid
 	}
-	pair, err := tls.LoadX509KeyPair(c.Cert, c.Key)
+	pair, err := loadKeypair(c.Cert, c.Key)
 	if err != nil {
 		return nil, invalid
 	}
@@ -384,7 +415,7 @@ func server(path string) (*http.Server, error) {
 	}
 	return &http.Server{Addr: c.Listen, Handler: gw, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 8192, ErrorLog: log.New(handshakes{}, "", 0),
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, ClientCAs: ca, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true}}, nil
+		TLSConfig: &tls.Config{GetCertificate: pair.get, ClientCAs: ca, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true}}, nil
 }
 
 func main() {
