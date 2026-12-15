@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Each run builds a private, ephemeral trust chain. No OS trust store changes.
+func issueMTLSCert(t *testing.T, serial int64, cn string, usage x509.ExtKeyUsage, ca *tls.Certificate) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal("cannot create test key")
+	}
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+	parent, signer := leaf, key
+	if ca == nil {
+		leaf.IsCA = true
+		leaf.KeyUsage |= x509.KeyUsageCertSign
+	} else {
+		parent, signer = ca.Leaf, ca.PrivateKey.(*ecdsa.PrivateKey)
+		leaf.ExtKeyUsage = []x509.ExtKeyUsage{usage}
+		if usage == x509.ExtKeyUsageServerAuth {
+			leaf.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1)}
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, parent, &key.PublicKey, signer)
+	if err != nil {
+		t.Fatal("cannot sign test certificate")
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal("cannot parse test certificate")
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: parsed}
+}
+
+func TestGatewayMutualTLS(t *testing.T) {
+	const idA = "00000000-0000-4000-8000-000000000001"
+	const idB = "00000000-0000-4000-8000-000000000002"
+	const otherID = "00000000-0000-4000-8000-000000000003"
+	tokenA, tokenB := rand.Text(), rand.Text()
+	t.Setenv("PULS_MTLS_TEST_A_TOKEN", tokenA)
+	t.Setenv("PULS_MTLS_TEST_B_TOKEN", tokenB)
+	var logs bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(original)
+
+	type delivery struct {
+		device, status, message string
+		safe                    bool
+	}
+	calls := make(chan delivery, 32)
+	var mode atomic.Int32
+	kuma := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		d := delivery{status: q.Get("status"), message: q.Get("msg")}
+		switch r.URL.Path {
+		case "/api/push/" + tokenA:
+			d.device = "A"
+		case "/api/push/" + tokenB:
+			d.device = "B"
+		}
+		d.safe = r.TLS != nil && r.Method == http.MethodGet && r.Header.Get("Cache-Control") == "no-store" &&
+			r.Header.Get("Authorization") == "" && len(q) == 2 && len(q["status"]) == 1 && len(q["msg"]) == 1
+		calls <- d
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, tokenA)
+		case 2:
+			io.WriteString(w, "{\"ok\":false}")
+		case 3:
+			io.WriteString(w, "not JSON")
+		case 4:
+			w.Header().Set("Location", "/should-not-be-requested")
+			w.WriteHeader(http.StatusFound)
+		case 5:
+			io.WriteString(w, strings.Repeat(" ", 1025)+"{\"ok\":true}")
+		default:
+			io.WriteString(w, "{\"ok\":true}")
+		}
+	}))
+	defer kuma.Close()
+
+	ca := issueMTLSCert(t, 1, "test root", 0, nil)
+	site := issueMTLSCert(t, 2, "loopback", x509.ExtKeyUsageServerAuth, &ca)
+	deviceA := issueMTLSCert(t, 3, idA, x509.ExtKeyUsageClientAuth, &ca)
+	deviceB := issueMTLSCert(t, 4, idB, x509.ExtKeyUsageClientAuth, &ca)
+	unknown := issueMTLSCert(t, 5, otherID, x509.ExtKeyUsageClientAuth, &ca)
+	badUsage := issueMTLSCert(t, 6, idA, x509.ExtKeyUsageServerAuth, &ca)
+	foreignCA := issueMTLSCert(t, 7, "other root", 0, nil)
+	impostor := issueMTLSCert(t, 8, idA, x509.ExtKeyUsageClientAuth, &foreignCA)
+	root := t.TempDir()
+	save := func(name string, data []byte) string {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal("cannot write test fixture")
+		}
+		return path
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(site.PrivateKey)
+	if err != nil {
+		t.Fatal("cannot encode ephemeral key")
+	}
+	cfg := config{
+		Listen: "127.0.0.1:0", Kuma: kuma.URL,
+		Cert:    save("server.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: site.Leaf.Raw})),
+		Key:     save("server.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})),
+		CA:      save("root.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Leaf.Raw})),
+		Devices: []enrollment{{ID: idA, TokenEnv: "PULS_MTLS_TEST_A_TOKEN"}, {ID: idB, TokenEnv: "PULS_MTLS_TEST_B_TOKEN"}},
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal("cannot encode test config")
+	}
+	srv, err := server(save("gateway.json", data))
+	if err != nil {
+		t.Fatal("production server rejected test config")
+	}
+	gw := srv.Handler.(*gateway)
+	// Keep the production TLS validation and redirect policy; trust only this mock.
+	pool := x509.NewCertPool()
+	pool.AddCert(kuma.Certificate())
+	gw.client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	defer gw.client.CloseIdleConnections()
+	listener, err := net.Listen("tcp4", srv.Addr)
+	if err != nil {
+		t.Fatal("cannot bind loopback")
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeTLS(listener, "", "") }()
+	defer func() {
+		srv.Close()
+		if <-done != http.ErrServerClosed {
+			t.Error("unexpected gateway exit")
+		}
+	}()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.Leaf)
+	post := func(cert *tls.Certificate, level int, issue string, stamp int64, want int) {
+		t.Helper()
+		options := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		if cert != nil {
+			// Force presentation even when the advertised CA does not match.
+			options.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
+		}
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: options, DisableKeepAlives: true}}
+		defer client.CloseIdleConnections()
+		cpu, memory, free, temp, wear := 25.0, 50.0, 20.0, 42, 5
+		h := heartbeat{Schema: 1, SentAt: stamp, Level: level, CPU: &cpu, Memory: &memory, Free: &free, Temp: &temp, Wear: &wear,
+			Disks: 1, Smart: 1, Issues: []string{}, Agent: "1.2.3"}
+		if issue != "" {
+			h.Issues = append(h.Issues, issue)
+		}
+		body, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal("cannot encode heartbeat")
+		}
+		res, err := client.Post("https://"+listener.Addr().String()+"/v1/heartbeat", "application/json", bytes.NewReader(body))
+		if want == 0 {
+			if err == nil {
+				res.Body.Close()
+				t.Fatal("invalid TLS peer reached HTTP")
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("unexpected heartbeat transport failure (%T)", err)
+		}
+		defer res.Body.Close()
+		reply, err := io.ReadAll(io.LimitReader(res.Body, 256))
+		expected := "{\"ok\":false}"
+		if want == 200 {
+			expected = "{\"ok\":true}"
+		}
+		if err != nil || res.StatusCode != want || string(reply) != expected || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Location") != "" {
+			t.Fatalf("unexpected gateway response; status %d, want %d", res.StatusCode, want)
+		}
+	}
+	delivered := func(device, status, prefix string) {
+		t.Helper()
+		if len(calls) != 1 {
+			t.Fatal("expected exactly one upstream call")
+		}
+		d := <-calls
+		if !d.safe || d.device != device || d.status != status || d.message != prefix+" | CPU 25.0% RAM 50.0% free 20.0% max 42C wear 5% SMART 1/1" {
+			t.Fatal("upstream route, state or sanitized summary mismatch")
+		}
+	}
+	// Advance only the test route's retry window, keeping replay protection intact.
+	expireWindow := func() {
+		r := gw.routes[idA]
+		r.mu.Lock()
+		r.lastTry = time.Now().Add(-time.Minute)
+		r.mu.Unlock()
+	}
+	stamp := time.Now().Unix() - 10
+	post(nil, 0, "", stamp, 0)
+	post(&badUsage, 0, "", stamp, 0)
+	post(&impostor, 0, "", stamp, 0)
+	post(&unknown, 0, "", stamp, 403)
+	if len(calls) != 0 {
+		t.Fatal("untrusted device reached upstream")
+	}
+	post(&deviceA, 0, "", stamp, 200)
+	delivered("A", "up", "OK")
+	post(&deviceB, 1, "temperature", stamp, 200)
+	delivered("B", "up", "WARN temperature")
+	expireWindow()
+	post(&deviceA, 0, "", stamp, 409)
+	if len(calls) != 0 {
+		t.Fatal("replayed heartbeat was forwarded")
+	}
+	post(&deviceA, 2, "media", stamp+1, 200)
+	delivered("A", "down", "CRIT media")
+	for _, scenario := range []int32{1, 2, 3, 4, 5, 0} {
+		expireWindow()
+		mode.Store(scenario)
+		want := 502
+		if scenario == 0 {
+			want = 200
+		}
+		post(&deviceA, 0, "", stamp+2, want)
+		delivered("A", "up", "OK")
+	}
+	if strings.Contains(logs.String(), tokenA) || strings.Contains(logs.String(), tokenB) || strings.Contains(logs.String(), "/api/push/") {
+		t.Fatal("upstream credentials appeared in gateway logs")
+	}
+}
