@@ -7,7 +7,7 @@ $src = Split-Path -Path $PSScriptRoot -Parent
 $files = 'Health.cs', 'Metrics.cs', 'Storage.cs', 'Nvme.cs', 'Preferences.cs', 'Monitor.cs', 'Trends.cs', 'Report.cs',
     'Advisor.cs', 'AiProfile.cs', 'Quota.cs', 'Analysis.cs', 'Endurance.cs', 'StorageEvents.cs', 'CredentialStore.cs',
     'ExtraPrefs.cs', 'Network.cs', 'NetworkWatch.cs', 'Router.cs', 'HistoryLog.cs',
-    'SigningKey.cs', 'UpdateFeed.cs', 'UpdateInstaller.cs', 'UpdateManager.cs' |
+    'SigningKey.cs', 'UpdateFeed.cs', 'UpdateInstaller.cs', 'UpdateManager.cs', 'Edition.cs' |
     ForEach-Object { Join-Path $src $_ }
 $files += Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Select-Object -ExpandProperty FullName
 

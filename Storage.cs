@@ -18,7 +18,9 @@ namespace Puls
 
     internal sealed class Disk
     {
+#if !FLEET_AGENT
         internal string HistoryToken = "";
+#endif
         public int Number = -1;
         public string Model = "", Bus = "", Media = "", Health = "Unknown", Letters = "";
         public ulong Size;
@@ -106,8 +108,10 @@ namespace Puls
             foreach (Device source in physical)
             {
                 Disk disk = source.Disk;
+#if !FLEET_AGENT
                 if (!String.IsNullOrEmpty(source.Id))
                     disk.HistoryToken = ExtraPrefs.Hash("history-disk-v1/" + source.Id);
+#endif
                 if (disk.Number >= 0)
                 {
                     if (disk.Bus == "") disk.Bus = BusName(Nvme.BusType(disk.Number));

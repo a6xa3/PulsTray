@@ -39,7 +39,7 @@ namespace Puls
         internal static string Folder
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PulsTray", "History"); }
+                Edition.Profile, "History"); }
         }
 
         internal void Record(Monitor m)

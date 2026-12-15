@@ -17,6 +17,11 @@
 *.previous
 *.bak
 *.sig
+*.intunewin
+**/agent.json
+**/gateway.json
+**/organization.json
+**/inventory.csv
 *.p12
 *.cer
 *.p8

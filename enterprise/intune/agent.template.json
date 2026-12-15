@@ -1,0 +1,6 @@
+{
+  "enabled": false,
+  "gateway": "https://gateway.example.org",
+  "issuer": "",
+  "thumbprint": ""
+}

@@ -13,14 +13,20 @@ using Drawing = System.Drawing;
 [assembly: AssemblyTitle("Пульс")]
 [assembly: AssemblyProduct("Пульс")]
 [assembly: AssemblyDescription("Мониторинг компьютера и накопителей")]
+#if MANAGED_TRAY
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyConfiguration("Intune")]
+#else
 [assembly: AssemblyVersion("1.2.0.0")]
 [assembly: AssemblyFileVersion("1.2.0.0")]
+#endif
 
 namespace Puls
 {
     internal sealed class Program : Application
     {
-        private const string SignalName = @"Local\PulsTray.F9795584-44CD-4131-97CA-FCBFA6F13724";
+        private const string SignalName = @"Local\" + Edition.Profile + ".F9795584-44CD-4131-97CA-FCBFA6F13724";
         private readonly Monitor monitor = new Monitor();
         private readonly AlertGate gate = new AlertGate();
         private Analysis analysis;
@@ -41,6 +47,7 @@ namespace Puls
         {
             Thread.CurrentThread.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
             Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("ru-RU");
+            if (Edition.Managed && args.Any(x => x == "--upgrade" || x == "--handoff")) return;
             if (args.Length != 0 && args[0] == "--upgrade")
             {
                 if (!UpdateManager.Confirm(args)) return;
@@ -81,7 +88,7 @@ namespace Puls
         {
             base.OnStartup(e);
             analysis = new Analysis(monitor);
-            monitor.Updates = new UpdateManager(monitor.Pref,
+            if (!Edition.Managed) monitor.Updates = new UpdateManager(monitor.Pref,
                 () => !closing && !analysis.Busy && !monitor.Net.Polling && (window == null || !window.HasDraft),
                 () => window == null || !window.IsVisible, () => Shutdown());
             analysis.Changed += () => {
@@ -100,13 +107,13 @@ namespace Puls
             menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Открыть Пульс", null, (s, a) => Open(0));
             menu.Items.Add("Показатели SMART", null, (s, a) => Open(1));
-            menu.Items.Add("Сеть и роутер", null, (s, a) => Open(4));
+            menu.Items.Add(Edition.Managed ? "Сеть" : "Сеть и роутер", null, (s, a) => Open(4));
             refresh = new Forms.ToolStripMenuItem("Обновить диски", null, (s, a) => monitor.Scan());
             menu.Items.Add(refresh);
-            menu.Items.Add("Анализ с ИИ", null, (s, a) => Open(2));
+            menu.Items.Add(Edition.Managed ? "Мониторинг организации" : "Анализ с ИИ", null, (s, a) => Open(2));
             menu.Items.Add("Настройки", null, (s, a) => Open(3));
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("Выход", null, (s, a) => Shutdown());
+            menu.Items.Add(Edition.Managed ? "Закрыть панель (служба продолжит работу)" : "Выход", null, (s, a) => Shutdown());
             tray = new Forms.NotifyIcon { Icon = marks[0], Text = "Пульс · Проверка", ContextMenuStrip = menu };
             tray.MouseClick += (s, a) => {
                 if (a.Button != Forms.MouseButtons.Left) return;
@@ -158,7 +165,7 @@ namespace Puls
             string tip = Tooltip(monitor);
             if (tray.Text != tip) tray.Text = tip;
             if (window != null && window.IsVisible) window.Render(drives);
-            analysis.Check();
+            if (!Edition.Managed) analysis.Check();
             if (!monitor.Pref.Notify) return;
             var fresh = gate.NewItems(monitor.Issues, DateTime.UtcNow);
             if (fresh.Count == 0) return;

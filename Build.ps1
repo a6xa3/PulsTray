@@ -1,4 +1,4 @@
-param([string] $OutDir = (Join-Path $PSScriptRoot 'bin'))
+param([string] $OutDir = (Join-Path $PSScriptRoot 'bin'), [switch] $Managed)
 $ErrorActionPreference = 'Stop'
 $framework = if ([Environment]::Is64BitOperatingSystem) { 'Framework64' } else { 'Framework' }
 $runtime = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319"
@@ -15,6 +15,7 @@ $refs = 'System.Drawing.dll','System.Windows.Forms.dll','System.Management.dll',
     ForEach-Object { "/reference:$_" }
 $refs += 'WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll' |
     ForEach-Object { "/reference:$wpf\$_" }
+if ($Managed) { $refs += '/reference:System.ServiceProcess.dll','/define:MANAGED_TRAY' }
 Push-Location -LiteralPath $PSScriptRoot
 try {
     & $compiler @flags /target:exe /define:ICONBUILDER /reference:System.Drawing.dll "/out:$iconTool" Icons.cs

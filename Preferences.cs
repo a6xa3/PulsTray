@@ -12,7 +12,7 @@ namespace Puls
     internal sealed class Preferences
     {
         private const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string Name = "PulsTray";
+        private const string Name = Edition.Profile;
         private static string FilePath
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Name, "settings.ini"); }

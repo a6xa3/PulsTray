@@ -22,3 +22,6 @@ jobs:
       - name: Build AnyCPU executable
         shell: powershell
         run: .\Build.ps1
+      - name: Test service and build managed payload
+        shell: powershell
+        run: .\enterprise\Build-Fleet.ps1

@@ -67,6 +67,7 @@ namespace Puls
         private bool readingEvents;
         internal Monitor()
         {
+            if (Edition.Managed) { Pref.AutoAi = false; Pref.Extra.PollRouter = false; }
             Net = new NetworkWatch(Pref.Extra);
         }
         internal readonly List<Sample> History = new List<Sample>();

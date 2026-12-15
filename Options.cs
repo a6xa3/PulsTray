@@ -93,16 +93,29 @@ namespace Puls
             return Row(Text(label, 13, Fore), stepper);
         }
 
+        private async void ManagedInfo()
+        {
+            Section("Мониторинг организации", "Intune " + UpdateManager.Version.ToString(3));
+            var status = Paragraph("Проверяю состояние службы…", Mint);
+            content.Children.Add(Card(Column(status, Gap(Paragraph(
+                "Служба работает независимо от значка. При подключении она передаёт организации сводку нагрузки, места и состояния дисков каждые 30 секунд. Файлы, учётная запись и список программ в неё не входят.", Dim, 12), 7))));
+            status.Text = await Task.Run(() => Edition.AgentStatus());
+        }
+
         private void Settings()
         {
             content.Children.Clear();
             Section("Работа в трее");
             bool startup = false, allowed = true;
-            try { startup = Preferences.StartsWithWindows; }
-            catch (Exception) { allowed = false; }
+            if (Edition.Managed) { ManagedInfo(); startup = true; allowed = false; }
+            else
+            {
+                try { startup = Preferences.StartsWithWindows; }
+                catch (Exception) { allowed = false; }
+            }
             content.Children.Add(Card(Column(
                 Switch("Запускать при входе в Windows", startup, on => Preferences.StartsWithWindows = on,
-                    allowed ? null : "Настройка Windows недоступна", allowed),
+                    Edition.Managed ? "Запуск и обновления задаёт Intune. Пороги панели действуют только локально." : allowed ? null : "Настройка Windows недоступна", allowed),
                 Gap(Switch("Показывать уведомления", Pref.Notify, on => { Pref.Notify = on; Save(); }), 10),
                 Gap(Switch("Следить за нагрузкой", Pref.LoadAlerts, on => { Pref.LoadAlerts = on; Save(); },
                     "ЦП или память от 95% в течение минуты"), 10)
@@ -121,28 +134,31 @@ namespace Puls
                 Gap(Step("Остаток места", () => Pref.FreeLimit, n => Pref.FreeLimit = n, 3, 30, "%"), 6),
                 Gap(Paragraph("Учитывается и более низкий порог самого диска. Критический остаток места — 3%.", Dim, 12), 6)
             ), null, 8, 12));
-            Section("Обновления", "Пульс " + UpdateManager.Version.ToString(3));
-            versionNote = Paragraph("", Dim, 12);
-            versionButton = ActionButton("Проверить обновления", () => { if (m.Updates != null) m.Updates.Manual(); });
-            UpdateVersionDisplay();
-            content.Children.Add(Card(Column(Switch("Обновлять автоматически", Pref.Extra.AutoUpdate,
-                on => { Pref.Extra.AutoUpdate = on; Save(); },
-                "Стабильные версии с GitHub. Проверка раз в сутки. Установка в трее с перезапуском и сохранением настроек."),
-                Gap(versionButton, 8), Gap(versionNote, 6))));
-            bool admin = Preferences.Elevated;
-            Section("Доступ к датчикам", admin ? "Администратор" : "Обычные права");
-            if (admin) content.Children.Add(Gap(Paragraph("При следующем обычном запуске права останутся стандартными.", Dim, 12), 6));
-            else
+            if (!Edition.Managed)
             {
-                var button = ActionButton("Запустить от администратора", () => {
-                    try { Preferences.RestartElevated(); Exit(); }
-                    catch (Win32Exception ex) { if (ex.NativeErrorCode != 1223) MessageBox.Show(this, "Не удалось выполнить перезапуск.", "Пульс"); }
-                    catch (Exception) { MessageBox.Show(this, "Не удалось выполнить перезапуск.", "Пульс"); }
-                });
-                button.ToolTip = "Дополнительные права действуют до выхода из программы.";
-                content.Children.Add(Gap(button, 9));
+                Section("Обновления", "Пульс " + UpdateManager.Version.ToString(3));
+                versionNote = Paragraph("", Dim, 12);
+                versionButton = ActionButton("Проверить обновления", () => { if (m.Updates != null) m.Updates.Manual(); });
+                UpdateVersionDisplay();
+                content.Children.Add(Card(Column(Switch("Обновлять автоматически", Pref.Extra.AutoUpdate,
+                    on => { Pref.Extra.AutoUpdate = on; Save(); },
+                    "Стабильные версии с GitHub. Проверка раз в сутки. Установка в трее с перезапуском и сохранением настроек."),
+                    Gap(versionButton, 8), Gap(versionNote, 6))));
+                bool admin = Preferences.Elevated;
+                Section("Доступ к датчикам", admin ? "Администратор" : "Обычные права");
+                if (admin) content.Children.Add(Gap(Paragraph("При следующем обычном запуске права останутся стандартными.", Dim, 12), 6));
+                else
+                {
+                    var button = ActionButton("Запустить от администратора", () => {
+                        try { Preferences.RestartElevated(); Exit(); }
+                        catch (Win32Exception ex) { if (ex.NativeErrorCode != 1223) MessageBox.Show(this, "Не удалось выполнить перезапуск.", "Пульс"); }
+                        catch (Exception) { MessageBox.Show(this, "Не удалось выполнить перезапуск.", "Пульс"); }
+                    });
+                    button.ToolTip = "Дополнительные права действуют до выхода из программы.";
+                    content.Children.Add(Gap(button, 9));
+                }
             }
-            var exit = ActionButton("Выйти из Пульса", Exit);
+            var exit = ActionButton(Edition.Managed ? "Закрыть панель и оставить службу" : "Выйти из Пульса", Exit);
             exit.Background = Brushes.Transparent;
             exit.Foreground = Red;
             content.Children.Add(Gap(exit, 7));
@@ -257,43 +273,47 @@ namespace Puls
                 }
             }
             content.Children.Add(Card(local));
-            Section("Анализ с ИИ", ready ? profile.Provider : "Требуется настройка");
-            var setup = ActionButton("Провайдер и модель", OpenEditor, !ready);
-            setup.IsEnabled = !ai.Busy;
-            var controls = Column(Paragraph(Destination(profile), Fore), Gap(setup, 8));
-            controls.Children.Add(Gap(Switch("При новых проблемах", Pref.AutoAi, on => {
-                if (on && !profile.Free && !profile.Local && MessageBox.Show(this,
-                    "Отправлять показатели при новых проблемах?\n\n" + Destination(profile) +
-                    "\nПровайдер может взимать плату за запросы.", "Автоанализ", MessageBoxButton.YesNo,
-                    MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
-                { AnalysisPage(); return; }
-                Pref.AutoAi = on;
-                Save();
-            }, "До 8 автозапросов за 24 часа, не чаще раза в 15 минут." +
-               (string.IsNullOrEmpty(profile.SessionKey) || profile.RememberKey ? "" : " Только в этом сеансе."), ready || Pref.AutoAi), 12));
-            controls.Children.Add(Gap(Paragraph("В запрос войдут показатели ПК и сети, сводка событий и доступная история за 7 дней. Без адресов, имён и файлов. " +
-                PriceNote(profile), Dim, 12), 9));
-            if (!ready) controls.Children.Add(Gap(Paragraph(profile.KeyUnavailable ? "Сохранённый ключ недоступен. Введите его заново в настройках подключения." :
-                "Настройте подключение для анализа с ИИ. Локальная проверка уже работает.", Amber, 12), 9));
-            if (ai.Busy)
+            if (!Edition.Managed)
             {
-                controls.Children.Add(Gap(Text("Жду ответа от модели…", 13, Mint, true), 10));
-                controls.Children.Add(Gap(ActionButton("Отменить запрос", () => ai.Cancel()), 8));
+                Section("Анализ с ИИ", ready ? profile.Provider : "Требуется настройка");
+                var setup = ActionButton("Провайдер и модель", OpenEditor, !ready);
+                setup.IsEnabled = !ai.Busy;
+                var controls = Column(Paragraph(Destination(profile), Fore), Gap(setup, 8));
+                controls.Children.Add(Gap(Switch("При новых проблемах", Pref.AutoAi, on => {
+                    if (on && !profile.Free && !profile.Local && MessageBox.Show(this,
+                        "Отправлять показатели при новых проблемах?\n\n" + Destination(profile) +
+                        "\nПровайдер может взимать плату за запросы.", "Автоанализ", MessageBoxButton.YesNo,
+                        MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    { AnalysisPage(); return; }
+                    Pref.AutoAi = on;
+                    Save();
+                }, "До 8 автозапросов за 24 часа, не чаще раза в 15 минут." +
+                   (string.IsNullOrEmpty(profile.SessionKey) || profile.RememberKey ? "" : " Только в этом сеансе."), ready || Pref.AutoAi), 12));
+                controls.Children.Add(Gap(Paragraph("В запрос войдут показатели ПК и сети, сводка событий и доступная история за 7 дней. Без адресов, имён и файлов. " +
+                    PriceNote(profile), Dim, 12), 9));
+                if (!ready) controls.Children.Add(Gap(Paragraph(profile.KeyUnavailable ? "Сохранённый ключ недоступен. Введите его заново в настройках подключения." :
+                    "Настройте подключение для анализа с ИИ. Локальная проверка уже работает.", Amber, 12), 9));
+                if (ai.Busy)
+                {
+                    controls.Children.Add(Gap(Text("Жду ответа от модели…", 13, Mint, true), 10));
+                    controls.Children.Add(Gap(ActionButton("Отменить запрос", () => ai.Cancel()), 8));
+                }
+                else if (preview == null && ready)
+                {
+                    var view = ActionButton("Посмотреть данные перед отправкой", () => {
+                        preview = Report.Data(m);
+                        previewLegend = Report.Legend(m.StorageData);
+                        previewTime = DateTime.Now;
+                        AnalysisPage();
+                        scroll.ScrollToHome();
+                    }, true);
+                    view.IsEnabled = m.StorageData != null && m.History.Count > 0;
+                    controls.Children.Add(Gap(view, 11));
+                }
+                content.Children.Add(Card(controls));
+                if (!string.IsNullOrEmpty(ai.Error)) content.Children.Add(Card(Paragraph(ai.Error, Amber), shades[2]));
             }
-            else if (preview == null && ready)
-            {
-                var view = ActionButton("Посмотреть данные перед отправкой", () => {
-                    preview = Report.Data(m);
-                    previewLegend = Report.Legend(m.StorageData);
-                    previewTime = DateTime.Now;
-                    AnalysisPage();
-                    scroll.ScrollToHome();
-                }, true);
-                view.IsEnabled = m.StorageData != null && m.History.Count > 0;
-                controls.Children.Add(Gap(view, 11));
-            }
-            content.Children.Add(Card(controls));
-            if (!string.IsNullOrEmpty(ai.Error)) content.Children.Add(Card(Paragraph(ai.Error, Amber), shades[2]));
+            else ManagedInfo();
             Section("Дополнительная проверка", "7 дней");
             var hidden = Column(Paragraph(m.Events == null ? "Читаю системный журнал…" : m.Events.Summary(),
                 m.Events != null && m.Events.Count > 0 ? Amber : Dim));

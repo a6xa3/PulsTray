@@ -89,50 +89,53 @@ namespace Puls
             }
             else content.Children.Add(Card(Paragraph("Выберите доступный адаптер. Автоматический выбор предпочитает действующий маршрут Windows.")));
 
-            Section("Роутер", "OpenWrt · SSH");
-            var router = Column();
-            var device = net.Device;
-            if (config.RouterHost != "")
+            if (!Edition.Managed)
             {
-                router.Children.Add(Paragraph(config.RouterHost + (net.Polling ? " · опрос…" :
-                    device == null ? "" : " · " + net.DeviceTime.ToString("HH:mm:ss")), Fore));
-                if (device != null && device.Ok)
+                Section("Роутер", "OpenWrt · SSH");
+                var router = Column();
+                var device = net.Device;
+                if (config.RouterHost != "")
                 {
-                    var metrics = Column();
-                    Stat(metrics, "Время работы", device.Uptime.HasValue ? Format.Uptime(device.Uptime.Value) : "—");
-                    Stat(metrics, "Занято памяти", Format.Percent(device.Memory));
-                    Stat(metrics, "Нагрузка за минуту", device.Load.HasValue ? device.Load.Value.ToString("0.00") : "—");
-                    router.Children.Add(Gap(metrics, 8));
-                    foreach (var port in device.Ports)
+                    router.Children.Add(Paragraph(config.RouterHost + (net.Polling ? " · опрос…" :
+                        device == null ? "" : " · " + net.DeviceTime.ToString("HH:mm:ss")), Fore));
+                    if (device != null && device.Ok)
                     {
-                        var status = port.Up ? "Поднят" : "Отключён";
-                        if (port.Uptime.HasValue) status += " · " + Format.Uptime(port.Uptime.Value);
-                        router.Children.Add(Gap(Row(Text(port.Name, 13, Fore, true), Text(status, 12, port.Up ? Mint : Amber)), 11));
-                        if (port.Received.HasValue || port.Sent.HasValue)
+                        var metrics = Column();
+                        Stat(metrics, "Время работы", device.Uptime.HasValue ? Format.Uptime(device.Uptime.Value) : "—");
+                        Stat(metrics, "Занято памяти", Format.Percent(device.Memory));
+                        Stat(metrics, "Нагрузка за минуту", device.Load.HasValue ? device.Load.Value.ToString("0.00") : "—");
+                        router.Children.Add(Gap(metrics, 8));
+                        foreach (var port in device.Ports)
                         {
-                            router.Children.Add(Gap(Text("↓ " + Bytes(port.Received) + "    ↑ " + Bytes(port.Sent), 13, Sky), 2));
-                            router.Children.Add(Paragraph("Ошибок " + Format.Count(port.Errors) + " · отброшено " + Format.Count(port.Discards), Dim, 12));
+                            var status = port.Up ? "Поднят" : "Отключён";
+                            if (port.Uptime.HasValue) status += " · " + Format.Uptime(port.Uptime.Value);
+                            router.Children.Add(Gap(Row(Text(port.Name, 13, Fore, true), Text(status, 12, port.Up ? Mint : Amber)), 11));
+                            if (port.Received.HasValue || port.Sent.HasValue)
+                            {
+                                router.Children.Add(Gap(Text("↓ " + Bytes(port.Received) + "    ↑ " + Bytes(port.Sent), 13, Sky), 2));
+                                router.Children.Add(Paragraph("Ошибок " + Format.Count(port.Errors) + " · отброшено " + Format.Count(port.Discards), Dim, 12));
+                            }
                         }
+                        router.Children.Add(Gap(Paragraph(device.Ports.Count == 0 ? "Интерфейсы с WAN в имени не найдены." :
+                            "Счётчики относятся к устройствам на роутере. Статус канала не подтверждает доступ к интернету.", Dim, 12), 7));
                     }
-                    router.Children.Add(Gap(Paragraph(device.Ports.Count == 0 ? "Интерфейсы с WAN в имени не найдены." :
-                        "Счётчики относятся к устройствам на роутере. Статус канала не подтверждает доступ к интернету.", Dim, 12), 7));
+                    else if (device != null) router.Children.Add(Gap(Paragraph(device.Error, Amber, 12), 7));
+                    var buttons = new UniformGrid { Columns=2 };
+                    var refresh = ActionButton("Обновить", net.ReadRouter);
+                    refresh.IsEnabled = !net.Polling;
+                    refresh.Margin = new Thickness(0,0,4,0);
+                    buttons.Children.Add(refresh);
+                    buttons.Children.Add(ActionButton("Настроить", RouterEditor));
+                    buttons.IsEnabled = !net.Polling;
+                    router.Children.Add(Gap(buttons, 9));
                 }
-                else if (device != null) router.Children.Add(Gap(Paragraph(device.Error, Amber, 12), 7));
-                var buttons = new UniformGrid { Columns=2 };
-                var refresh = ActionButton("Обновить", net.ReadRouter);
-                refresh.IsEnabled = !net.Polling;
-                refresh.Margin = new Thickness(0,0,4,0);
-                buttons.Children.Add(refresh);
-                buttons.Children.Add(ActionButton("Настроить", RouterEditor));
-                buttons.IsEnabled = !net.Polling;
-                router.Children.Add(Gap(buttons, 9));
+                else
+                {
+                    router.Children.Add(Paragraph("При наличии доступа по ключу можно проверить память, нагрузку и несколько WAN-каналов.", Dim, 12));
+                    router.Children.Add(Gap(ActionButton("Подключить роутер", RouterEditor), 8));
+                }
+                content.Children.Add(Card(router));
             }
-            else
-            {
-                router.Children.Add(Paragraph("При наличии доступа по ключу можно проверить память, нагрузку и несколько WAN-каналов.", Dim, 12));
-                router.Children.Add(Gap(ActionButton("Подключить роутер", RouterEditor), 8));
-            }
-            content.Children.Add(Card(router));
             if (link != null)
             {
                 Section("Данные Windows", "Только на этом ПК");
