@@ -46,6 +46,7 @@ sudo systemctl status puls-gateway.service
 | --- | --- |
 | `TLS: client sent no certificate` | Подключение без сертификата. Обычно это сканер порта |
 | `TLS: client certificate is not issued by the device CA or lacks client usage` | В `device-ca.pem` не тот CA, либо в сертификате ПК нет Client Authentication |
+| `TLS: client certificate or its issuer cannot be parsed` | Сертификат ПК или промежуточного CA не разбирается в Go. Сверьте формат сертификата с `device-ca.pem` |
 | `TLS: client certificate expired or not yet valid` | Срок сертификата ПК и часы сервера |
 | `TLS: client refused the gateway certificate` | ПК не доверяет серверному сертификату, его срок истёк или имя в адресе не совпадает с сертификатом |
 | `TLS: new gateway certificate cannot be loaded, serving the previous one` | Файлы серверного сертификата и ключа после продления: пара не читается или не совпадает |

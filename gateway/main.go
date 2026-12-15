@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -102,6 +103,8 @@ func (handshakes) Write(line []byte) (int, error) {
 	// First: the client's alert about the gateway certificate may say "expired" too.
 	case strings.Contains(text, "remote error"):
 		note("TLS: client refused the gateway certificate")
+	case strings.Contains(text, "failed to parse client certificate"):
+		note("TLS: client certificate or its issuer cannot be parsed")
 	case strings.Contains(text, "expired"):
 		note("TLS: client certificate expired or not yet valid")
 	case strings.Contains(text, "failed to verify certificate"):
@@ -386,6 +389,27 @@ func (k *keypair) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return k.pair, nil
 }
 
+// deviceCAs refuses the whole file if one CA is unreadable. CertPool.AppendCertsFromPEM skips it silently.
+func deviceCAs(data []byte) (*x509.CertPool, error) {
+	pool, count := x509.NewCertPool(), 0
+	for {
+		var block *pem.Block
+		if block, data = pem.Decode(data); block == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, invalid
+		}
+		pool.AddCert(cert)
+		count++
+	}
+	if count == 0 {
+		return nil, invalid
+	}
+	return pool, nil
+}
+
 func server(path string) (*http.Server, error) {
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) > 8<<20 {
@@ -408,9 +432,12 @@ func server(path string) (*http.Server, error) {
 	if err != nil {
 		return nil, invalid
 	}
-	pem, err := os.ReadFile(c.CA)
-	ca := x509.NewCertPool()
-	if err != nil || !ca.AppendCertsFromPEM(pem) {
+	data, err = os.ReadFile(c.CA)
+	if err != nil {
+		return nil, invalid
+	}
+	ca, err := deviceCAs(data)
+	if err != nil {
 		return nil, invalid
 	}
 	return &http.Server{Addr: c.Listen, Handler: gw, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,

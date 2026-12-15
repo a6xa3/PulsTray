@@ -301,6 +301,7 @@ func TestHandshakeReasons(t *testing.T) {
 		"http: TLS handshake error from 192.0.2.1:5: tls: client didn't provide a certificate":                                             "TLS: client sent no certificate",
 		"http: TLS handshake error from 192.0.2.1:5: tls: failed to verify certificate: x509: certificate has expired or is not yet valid": "TLS: client certificate expired or not yet valid",
 		"http: TLS handshake error from 192.0.2.1:5: tls: failed to verify certificate: x509: certificate signed by unknown authority":     "TLS: client certificate is not issued by the device CA or lacks client usage",
+		"http: TLS handshake error from 192.0.2.1:5: tls: failed to parse client certificate: x509: negative serial number":                "TLS: client certificate or its issuer cannot be parsed",
 		// The client's alert about OUR certificate. It must not read as a problem with the client's one.
 		"http: TLS handshake error from 192.0.2.1:5: remote error: tls: expired certificate":           "TLS: client refused the gateway certificate",
 		"http: TLS handshake error from 192.0.2.1:5: remote error: tls: unknown certificate authority": "TLS: client refused the gateway certificate",
@@ -375,5 +376,32 @@ func TestCertificateReload(t *testing.T) {
 	}
 	if _, err := loadKeypair(crt, filepath.Join(dir, "missing.key")); err == nil {
 		t.Fatal("startup must fail without a usable pair")
+	}
+}
+
+// Public test certificate with serial -5. Go cannot issue one, Intune device CAs may carry one.
+const negativeSerialCA = `-----BEGIN CERTIFICATE-----
+MIIBljCCATygAwIBAgIB+zAKBggqhkjOPQQDAjAiMSAwHgYDVQQDDBdOZWdhdGl2
+ZSBTZXJpYWwgVGVzdCBDQTAeFw0yNjEyMTUxMjQ4MzRaFw0zNjEyMTIxMjQ4MzRa
+MCIxIDAeBgNVBAMMF05lZ2F0aXZlIFNlcmlhbCBUZXN0IENBMFkwEwYHKoZIzj0C
+AQYIKoZIzj0DAQcDQgAEREP2kI6foPHpXUEAv2iSC94WqH6COpOkmTDG3EBjegTM
+ZCSYJnBM2nrqcVyfgq4JSFD1xm0ZM/wfnUdiTTIVrKNjMGEwHQYDVR0OBBYEFAbJ
+NBvqY1ILN8nysMyYYKLNqW0GMB8GA1UdIwQYMBaAFAbJNBvqY1ILN8nysMyYYKLN
+qW0GMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49BAMC
+A0gAMEUCIQDmd2e7kuT9igIoMtuGHP3OrXqChT81wMv+qBmO/aXIUgIgS086Q8q9
+ARSFnKhwpdbdymcUiYetAdNhSWmwV3n3G1s=
+-----END CERTIFICATE-----`
+
+func TestDeviceCAs(t *testing.T) {
+	ca := issueMTLSCert(t, 1, "Device CA", x509.ExtKeyUsageClientAuth, nil)
+	good := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Certificate[0]}))
+	broken := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("broken")}))
+	if _, err := deviceCAs([]byte(negativeSerialCA + "\n" + good)); err != nil {
+		t.Fatal("CA with a negative serial was refused")
+	}
+	for _, bad := range []string{"", good + broken, broken + good} {
+		if _, err := deviceCAs([]byte(bad)); err == nil {
+			t.Fatal("unreadable CA was skipped silently")
+		}
 	}
 }
