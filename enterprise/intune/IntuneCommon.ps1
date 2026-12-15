@@ -121,6 +121,24 @@ function Set-PulsRun([string]$Path) {
     }
 }
 
+function Start-PulsTray([string]$Path) {
+    # SYSTEM has no desktop: a one-time task opens the tray in the signed-in user's session with normal rights.
+    $name = 'PulsTray start ' + [Guid]::NewGuid().ToString('N')
+    $null = Register-ScheduledTask -TaskName $name `
+        -Action (New-ScheduledTaskAction -Execute "$Path\Puls.exe" -Argument '--tray') `
+        -Principal (New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited) `
+        -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 5)
+    try {
+        Start-ScheduledTask -TaskName $name
+        # Deleting the task keeps a started tray running. Without a signed-in user it never starts.
+        for ($i = 0; $i -lt 20; $i++) {
+            if (Get-CimInstance Win32_Process -Filter "Name='Puls.exe'" | Where-Object ExecutablePath -ieq "$Path\Puls.exe") { return $true }
+            Start-Sleep -Milliseconds 500
+        }
+        return $false
+    } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+}
+
 function Invoke-PulsSc {
     $null = & "$env:SystemRoot\System32\sc.exe" @args
     if ($LASTEXITCODE -ne 0) { throw 'Windows service configuration failed.' }

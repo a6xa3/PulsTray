@@ -1,5 +1,5 @@
 # Intune Win32 app, System context. Package these four scripts together with the
-# managed Puls.exe, PulsAgent.exe and agent.json. No user-session process is started.
+# managed Puls.exe, PulsAgent.exe and agent.json. The tray opens for the signed-in user.
 # Use -Gateway plus exactly one of -Issuer / -Thumbprint to provision a generic
 # package. These values are public certificate selectors, never keys or passwords.
 # An enabled existing configuration wins unless -ReplaceConfiguration is supplied.
@@ -131,7 +131,11 @@ try {
     $transaction = $false
     $code = 0
     try { Remove-PulsOldReleases $dir } catch { Write-Output 'Previous release cleanup deferred.' }
-    Write-Output 'PulsTray managed installation verified. Tray starts at next logon.'
+    Write-Output 'PulsTray managed installation verified.'
+    # The service already works. A tray that cannot open now opens at the next logon.
+    $tray = $false
+    try { $tray = Start-PulsTray $dir } catch {}
+    Write-Output $(if ($tray) { 'Tray started.' } else { 'Tray starts at next logon.' })
 } catch {
     [Console]::Error.WriteLine("PulsTray installation failed during $phase.")
     if ($transaction) {
