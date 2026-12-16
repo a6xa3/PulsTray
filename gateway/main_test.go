@@ -58,6 +58,49 @@ func TestWire(t *testing.T) {
 		}
 	}
 }
+
+// Agents since 1.4 add the state of the workplace. All three fields or none: 1.3 stays valid.
+func TestWorkplace(t *testing.T) {
+	now := time.Unix(1893456000, 0)
+	base := `{"schema":1,"sentAt":1893456000,"level":%d,"cpuPct":51.4,"memoryPct":69,"diskCount":2,"smartCount":2,"minFreePct":27.4,"maxDiskC":51,"maxWearPct":3,"issues":[%s],"agentVersion":"1.4.0"%s}`
+	for _, c := range []struct {
+		level               int
+		issues, extra, want string
+	}{
+		{0, ``, ``, "up OK | CPU 51.4% RAM 69.0% free 27.4% max 51C wear 3% SMART 2/2"},
+		{0, ``, `,"syncWaiting":0,"avAgeDays":0,"updateAgeDays":12`, "up OK | CPU 51.4% RAM 69.0% free 27.4% max 51C wear 3% SMART 2/2 | sync 0 av 0d upd 12d"},
+		{1, `"bitlocker","reboot"`, `,"syncWaiting":null,"avAgeDays":null,"updateAgeDays":null`, "up WARN bitlocker,reboot | CPU 51.4% RAM 69.0% free 27.4% max 51C wear 3% SMART 2/2 | sync - av - upd -"},
+		{2, `"antivirus","syncstall"`, `,"syncWaiting":60000,"avAgeDays":4,"updateAgeDays":400`, "down CRIT antivirus,syncstall | CPU 51.4% RAM 69.0% free 27.4% max 51C wear 3% SMART 2/2 | sync 60000 av 4d upd 400d"},
+	} {
+		h, err := parse([]byte(fmt.Sprintf(base, c.level, c.issues, c.extra)), now)
+		if err != nil {
+			t.Errorf("rejected %q %q", c.issues, c.extra)
+			continue
+		}
+		if status, msg := h.summary(); status+" "+msg != c.want {
+			t.Errorf("got  %s %s\nwant %s", status, msg, c.want)
+		}
+	}
+	for _, code := range []string{"onedrive", "syncqueue", "signatures", "updates", "intune"} {
+		if _, err := parse([]byte(fmt.Sprintf(base, 1, `"`+code+`"`, "")), now); err != nil {
+			t.Errorf("rejected code %s", code)
+		}
+	}
+	for _, c := range []struct {
+		level         int
+		issues, extra string
+	}{
+		{0, ``, `,"syncWaiting":0`}, {0, ``, `,"syncWaiting":0,"avAgeDays":0`},
+		{0, ``, `,"syncWaiting":-1,"avAgeDays":0,"updateAgeDays":0`}, {0, ``, `,"syncWaiting":0,"avAgeDays":100001,"updateAgeDays":0`},
+		{0, ``, `,"syncWaiting":0,"avAgeDays":0,"updateAgeDays":1.5`}, {0, ``, `,"syncWaiting":"C:","avAgeDays":0,"updateAgeDays":0`},
+		{1, `"syncstall"`, ``}, {1, `"antivirus"`, ``},
+	} {
+		if _, err := parse([]byte(fmt.Sprintf(base, c.level, c.issues, c.extra)), now); err == nil {
+			t.Errorf("accepted %d %q %q", c.level, c.issues, c.extra)
+		}
+	}
+}
+
 func TestWearLimit(t *testing.T) {
 	gw := &gateway{wearLimit: 60}
 	for _, c := range []struct {

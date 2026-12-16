@@ -77,6 +77,11 @@ type heartbeat struct {
 	Smart  int      `json:"smartCount"`
 	Issues []string `json:"issues"`
 	Agent  string   `json:"agentVersion"`
+	// Agents since 1.4: items OneDrive has not taken, age of antivirus signatures and of the last Windows update.
+	Sync      *int `json:"syncWaiting,omitempty"`
+	AvAge     *int `json:"avAgeDays,omitempty"`
+	UpdateAge *int `json:"updateAgeDays,omitempty"`
+	workplace bool
 }
 
 var (
@@ -173,6 +178,7 @@ func parse(body []byte, now time.Time) (heartbeat, error) {
 	var h heartbeat
 	required := map[string]bool{"schema": true, "sentAt": true, "level": true, "cpuPct": false, "memoryPct": false, "minFreePct": false,
 		"maxDiskC": false, "maxWearPct": false, "diskCount": true, "smartCount": true, "issues": true, "agentVersion": true}
+	optional := map[string]bool{"syncWaiting": true, "avAgeDays": true, "updateAgeDays": true}
 	reader := json.NewDecoder(bytes.NewReader(body))
 	if tok, err := reader.Token(); err != nil || tok != json.Delim('{') {
 		return h, invalid
@@ -181,17 +187,24 @@ func parse(body []byte, now time.Time) (heartbeat, error) {
 		key, err := reader.Token()
 		name, ok := key.(string)
 		nonNull, known := required[name]
-		if err != nil || !ok || !known {
+		if err != nil || !ok || (!known && !optional[name]) {
 			return h, invalid
 		}
 		delete(required, name)
+		delete(optional, name)
 		var value json.RawMessage
 		if reader.Decode(&value) != nil || (nonNull && bytes.Equal(value, []byte("null"))) {
 			return h, invalid
 		}
 	}
-	if len(required) != 0 || json.Unmarshal(body, &h) != nil {
+	if len(required) != 0 || (len(optional) != 0 && len(optional) != 3) || json.Unmarshal(body, &h) != nil {
 		return h, invalid
+	}
+	h.workplace = len(optional) == 0
+	for _, v := range []*int{h.Sync, h.AvAge, h.UpdateAge} {
+		if v != nil && (*v < 0 || *v > 100000) {
+			return h, invalid
+		}
 	}
 	stamp := now.Unix()
 	if h.Schema != 1 || h.SentAt < stamp-120 || h.SentAt > stamp+120 || h.Level < 0 || h.Level > 2 || h.Disks < 0 || h.Disks > 4096 || h.Smart < 0 || h.Smart > h.Disks || !versionPattern.MatchString(h.Agent) {
@@ -214,11 +227,12 @@ func parse(body []byte, now time.Time) (heartbeat, error) {
 	codes := map[string]bool{}
 	for _, code := range h.Issues {
 		switch code {
-		case "cpu", "memory", "space", "temperature", "wear", "spare", "media", "health", "nvme", "partial", "stale":
+		case "cpu", "memory", "space", "temperature", "wear", "spare", "media", "health", "nvme", "partial", "stale",
+			"onedrive", "syncqueue", "syncstall", "signatures", "antivirus", "bitlocker", "updates", "reboot", "intune":
 		default:
 			return h, invalid
 		}
-		if codes[code] || ((code == "stale" || code == "media" || code == "spare" || code == "nvme") && h.Level != 2) {
+		if codes[code] || ((code == "stale" || code == "media" || code == "spare" || code == "nvme" || code == "syncstall" || code == "antivirus") && h.Level != 2) {
 			return h, invalid
 		}
 		codes[code] = true
@@ -261,6 +275,9 @@ func (h heartbeat) summary() (string, string) {
 	}
 	msg += fmt.Sprintf(" | CPU %s RAM %s free %s max %s wear %s SMART %d/%d",
 		percent(h.CPU), percent(h.Memory), percent(h.Free), number(h.Temp, "C"), number(h.Wear, "%"), h.Smart, h.Disks)
+	if h.workplace {
+		msg += fmt.Sprintf(" | sync %s av %s upd %s", number(h.Sync, ""), number(h.AvAge, "d"), number(h.UpdateAge, "d"))
+	}
 	return status, msg
 }
 
