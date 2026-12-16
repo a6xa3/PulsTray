@@ -14,8 +14,8 @@ using Drawing = System.Drawing;
 [assembly: AssemblyProduct("Пульс")]
 [assembly: AssemblyDescription("Мониторинг компьютера и накопителей")]
 #if MANAGED_TRAY
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 [assembly: AssemblyConfiguration("Intune")]
 #else
 [assembly: AssemblyVersion("1.2.0.0")]

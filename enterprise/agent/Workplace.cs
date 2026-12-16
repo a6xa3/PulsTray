@@ -323,14 +323,22 @@ namespace Puls
             return walk;
         }
 
-        // Install time of the newest cumulative update. Win32_QuickFixEngineering gives the same date but starts the servicing stack.
+        internal static bool Brings(string package, int revision)
+        {
+            return Regex.IsMatch(package, @"~(?:10\.0\.)?[0-9]{5}\." + revision.ToString(CultureInfo.InvariantCulture) + @"(?:\.|\z)", RegexOptions.CultureInvariant);
+        }
+
+        // Install time of the build Windows runs now. Not the newest Package_for_RollupFix: a PC with hotpatch gets that one
+        // once a quarter and stays up to date in between. Nothing found for the current build means unknown.
         private static DateTime? LastUpdate()
         {
             long newest = 0;
+            using (var windows = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
             using (var packages = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages"))
             {
-                if (packages == null) return null;
-                foreach (string name in packages.GetSubKeyNames().Where(n => n.StartsWith("Package_for_RollupFix~", StringComparison.OrdinalIgnoreCase)))
+                if (windows == null || packages == null || !(windows.GetValue("UBR") is int)) return null;
+                int revision = (int)windows.GetValue("UBR");
+                foreach (string name in packages.GetSubKeyNames().Where(n => Brings(n, revision)))
                     using (var package = packages.OpenSubKey(name))
                     {
                         if (package == null || !(package.GetValue("InstallTimeHigh") is int) || !(package.GetValue("InstallTimeLow") is int)) continue;

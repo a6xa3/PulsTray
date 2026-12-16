@@ -61,7 +61,7 @@ foreach ($name in 'organization.example.json','devices.example.csv') {
     Copy-Item -LiteralPath "$PSScriptRoot\deployment\organization\$name" -Destination "$setup\organization"
 }
 foreach($exe in 'Puls.exe','PulsAgent.exe') {
-    if ((Get-Item -LiteralPath "$payload\$exe").VersionInfo.FileVersion -ne '1.4.0.0') {throw 'Unexpected application version.'}
+    if ((Get-Item -LiteralPath "$payload\$exe").VersionInfo.FileVersion -ne '1.4.1.0') {throw 'Unexpected application version.'}
 }
 $expected = 'Puls.exe','PulsAgent.exe','Install.ps1','Uninstall.ps1','IntuneCommon.ps1','Detect.ps1','agent.json'
 if (Compare-Object $expected @(Get-ChildItem -LiteralPath $payload -Force | Select-Object -ExpandProperty Name)) {

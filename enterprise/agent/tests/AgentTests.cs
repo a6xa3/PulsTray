@@ -338,6 +338,12 @@ internal static class AgentTests
         var ignore = WorkplaceReader.Ignored(new[] { "*.db", "*.db-wal", "node_modules", "", null });
         foreach (string name in new[] { "node_modules", ".DS_Store", "EhThumbs.db", ".lock", "base.laccdb", "x.tpm", "cache.db-wal" })
             Check(WorkplaceReader.Ignored(new string[0])(name), "excluded by the client itself: " + name);
+        foreach (string name in new[] { "Package_for_RollupFix~31bf3856ad364e35~amd64~~26100.10191.1.2", "Package_for_RollupFix~31bf3856ad364e35~amd64~~19041.10191.1.1",
+            "Microsoft-Windows-Foundation-Package~31bf3856ad364e35~amd64~~10.0.26100.10191" })
+            Check(WorkplaceReader.Brings(name, 10191), "package of the current build: " + name);
+        foreach (string name in new[] { "Package_for_RollupFix~31bf3856ad364e35~amd64~~26100.10075.1.25", "Package_for_RollupFix~31bf3856ad364e35~amd64~~26100.101910.1.2",
+            "Package_for_DotNetRollup_481~31bf3856ad364e35~amd64~~10.0.9300.1", "Package_for_KB10191~31bf3856ad364e35~amd64~~26100.1.1.10191" })
+            Check(!WorkplaceReader.Brings(name, 10191), "another package: " + name);
         var uploaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", "" };
         Check(WorkplaceReader.Uploadable(@"C:\x\a.DOCX", uploaded) && WorkplaceReader.Uploadable(@"C:\x.y\LICENSE", uploaded) &&
             WorkplaceReader.Uploadable(@"C:\x\new.folder\", uploaded) && !WorkplaceReader.Uploadable(@"C:\x\a.pst", uploaded),

@@ -9,14 +9,14 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("PulsTray Agent")]
 [assembly: AssemblyProduct("PulsTray Agent")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace Puls
 {
     internal sealed class FleetAgent : ServiceBase
     {
-        internal const string Version = "1.4.0";
+        internal const string Version = "1.4.1";
         private const string Source = "PulsTrayAgent";
         private CancellationTokenSource stop;
         private Task worker;
