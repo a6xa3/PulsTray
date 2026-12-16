@@ -201,7 +201,7 @@ namespace Puls
                 }
                 if (work != null && work.IsCompleted)
                 {
-                    snapshot.Work.Observe(work.Result, now);
+                    snapshot.Work.Observe(work.Result, now, state == State.Ok || state == State.Warning || state == State.Down);
                     work = null;
                 }
                 if (work == null && now >= nextWork)

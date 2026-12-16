@@ -29,15 +29,15 @@ namespace Puls
     // Rules only, no Windows calls: the tests run them on their own clock.
     internal sealed class Workplace
     {
-        private const int Hour = 60, WalkEvery = 120, WalkAgain = 30, StalledItems = 5;
+        private const int Hour = 60, WalkEvery = 120, WalkAgain = 30, StalledItems = 5, Most = 100000; // The gateway takes no more.
 
         private sealed class Lasting
         {
-            private double minutes;
+            private double? minutes;
             internal bool Over(bool? condition, double passed, double limit)
             {
-                minutes = condition == true && passed >= 0 ? minutes + passed : 0;
-                return condition == true && minutes >= limit;
+                minutes = condition == true ? minutes.HasValue && passed >= 0 ? minutes + passed : 0 : null;
+                return minutes >= limit;
             }
         }
 
@@ -46,9 +46,9 @@ namespace Puls
         private readonly List<KeyValuePair<string, int>> quick = new List<KeyValuePair<string, int>>();
         private Dictionary<string, double> left;
         private DateTime? observed;
-        private double awake, walkedAt;
+        private double awake, walkedAt, movedAt;
         private bool walked;
-        private int shortest = Int32.MaxValue, stuck;
+        private int stuck;
         private int? queue;
 
         internal readonly SortedDictionary<string, int> Codes = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -61,18 +61,18 @@ namespace Puls
             return observed.HasValue && now >= observed.Value && (now - observed.Value).TotalMinutes <= 30;
         }
 
-        internal void Observe(WorkplaceState state, DateTime now)
+        // online: the gateway confirms the heartbeats, so OneDrive has a network to work with.
+        internal void Observe(WorkplaceState state, DateTime now, bool online)
         {
             state = state ?? new WorkplaceState();
             double passed = observed.HasValue ? (now - observed.Value).TotalMinutes : 0;
             observed = now;
             // A longer gap is sleep. OneDrive and antivirus updates had no time to work either.
-            double working = Math.Min(passed, 10);
-            if (working > 0) awake += working;
+            double working = online && passed > 0 && passed <= 10 ? passed : 0;
+            awake += working;
+            bool? still = state.Queue.HasValue && queue.HasValue ? (bool?)(state.Queue > 0 && state.Queue >= queue) : null;
             queue = state.Queue;
             SignatureAge = state.SignatureAge;
-            bool shorter = !queue.HasValue || queue == 0 || queue < shortest;
-            if (shorter) shortest = queue > 0 ? queue.Value : Int32.MaxValue;
 
             quick.Clear();
             Action<bool, string, int> add = (active, code, level) =>
@@ -80,8 +80,9 @@ namespace Puls
                 if (active) quick.Add(new KeyValuePair<string, int>(code, level));
             };
             add(off.Over(state.OneDriveOff, working, Hour), "onedrive", 1);
-            add(stall.Over(state.ClientStall, working, Hour), "syncstall", 2);
-            add(standing.Over(!shorter, working, 4 * Hour), "syncqueue", 1);
+            // The client rewrites its log about once an hour and a log is good for two, so one record cannot last this long.
+            add(stall.Over(state.ClientStall, working, 130), "syncstall", 2);
+            add(standing.Over(still, working, 4 * Hour), "syncqueue", 1);
             add(antivirus.Over(state.AntivirusOff, working, 10), "antivirus", 2);
             add(signatures.Over(state.SignatureAge > 3, working, Hour), "signatures", 1);
             add(plain.Over(state.Unencrypted, working, Hour), "bitlocker", 1);
@@ -102,7 +103,7 @@ namespace Puls
             stuck = 0;
             UpdateAge = null;
             if (walk != null && walk.LastUpdate.HasValue)
-                UpdateAge = Math.Max(0, (int)(now - walk.LastUpdate.Value).TotalDays);
+                UpdateAge = (int)Math.Min(Most, Math.Max(0, (now - walk.LastUpdate.Value).TotalDays));
             if (walk != null && walk.Left != null)
             {
                 left = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
@@ -113,6 +114,7 @@ namespace Puls
                     left[item] = since;
                     if (awake - since >= WalkEvery) stuck++;
                 }
+                if (before == null || before.Keys.Any(item => !left.ContainsKey(item))) movedAt = awake;
             }
             Combine();
         }
@@ -121,10 +123,13 @@ namespace Puls
         {
             Codes.Clear();
             foreach (var item in quick) Codes[item.Key] = item.Value;
-            if (stuck >= StalledItems) Codes["syncstall"] = 2;
-            else if (stuck > 0) Codes["syncqueue"] = 1;
+            // A walk that hangs must not keep its last verdict for ever.
+            bool known = left != null && awake - walkedAt <= 2 * WalkEvery;
+            // While items leave the list one by one, it is a long upload and not a stall.
+            if (known && stuck >= StalledItems && awake - movedAt >= WalkEvery) Codes["syncstall"] = 2;
+            else if (known && stuck > 0) Codes["syncqueue"] = 1;
             if (UpdateAge > 45) Codes["updates"] = 1;
-            Waiting = queue.HasValue || left != null ? (int?)Math.Max(queue ?? 0, left == null ? 0 : left.Count) : null;
+            Waiting = queue.HasValue || known ? (int?)Math.Min(Most, Math.Max(queue ?? 0, known ? left.Count : 0)) : null;
         }
     }
 
@@ -132,7 +137,7 @@ namespace Puls
     internal static class WorkplaceReader
     {
         private const string Accounts = @"\Software\Microsoft\OneDrive\Accounts";
-        private const int ItemsKept = 5000, ItemsSeen = 2000000;
+        private const int ItemsKept = 50000, ItemsSeen = 2000000;
 
         private sealed class Account
         {
@@ -140,7 +145,7 @@ namespace Puls
             internal List<string> Folders = new List<string>();
         }
 
-        // Hives of people signed in to Windows now. The service itself runs before anybody signs in.
+        // Loaded hives: people signed in to Windows now, and accounts of services and tasks.
         private static List<string> People()
         {
             return Registry.Users.GetSubKeyNames().Where(n => Regex.IsMatch(n, @"\AS-1-(?:12-1|5-21)-[0-9-]+\z")).ToList();
@@ -182,34 +187,35 @@ namespace Puls
         internal static WorkplaceState Read()
         {
             var state = new WorkplaceState();
-            List<string> people = null;
-            List<Account> accounts = null;
-            try { people = People(); accounts = WorkAccounts(people); }
-            catch (Exception) { accounts = null; }
-            if (accounts != null && people.Count > 0)
-            {
-                state.OneDriveOff = accounts.Count == 0 ? true : Try(() => ClientMissing(accounts));
-                ReadClientLogs(state, accounts);
-            }
-            ReadAntivirus(state);
+            try { ReadOneDrive(state); }
+            catch (Exception) { }
+            try { ReadAntivirus(state); }
+            catch (Exception) { }
             state.Unencrypted = Try<bool>(Unencrypted);
             state.RebootPending = Try<bool>(RebootPending);
             state.IntuneStopped = Try<bool>(IntuneStopped);
             return state;
         }
 
-        private static bool? ClientMissing(List<Account> accounts)
+        private static void ReadOneDrive(WorkplaceState state)
         {
-            var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool known = Storage.Query("SELECT Handle, CommandLine FROM Win32_Process WHERE Name = 'OneDrive.exe'",
+            // Only somebody with a desktop is expected to have OneDrive running.
+            var desktops = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool known = Storage.Query("SELECT Handle, Name, CommandLine FROM Win32_Process WHERE Name = 'OneDrive.exe' OR Name = 'explorer.exe'",
                 delegate(ManagementBaseObject row)
                 {
-                    if (Convert.ToString(row["CommandLine"], CultureInfo.InvariantCulture)
+                    bool client = String.Equals(row["Name"] as string, "OneDrive.exe", StringComparison.OrdinalIgnoreCase);
+                    if (client && Convert.ToString(row["CommandLine"], CultureInfo.InvariantCulture)
                         .IndexOf("/client=Personal", StringComparison.OrdinalIgnoreCase) >= 0) return;
                     using (var owner = ((ManagementObject)row).InvokeMethod("GetOwnerSid", null, null))
-                        running.Add(Convert.ToString(owner["Sid"], CultureInfo.InvariantCulture));
+                        (client ? clients : desktops).Add(Convert.ToString(owner["Sid"], CultureInfo.InvariantCulture));
                 }, @"root\cimv2");
-            return known ? (bool?)accounts.Any(a => !running.Contains(a.Sid)) : null;
+            var people = People().Where(desktops.Contains).ToList();
+            if (!known || people.Count == 0) return;
+            var accounts = WorkAccounts(people);
+            state.OneDriveOff = accounts.Count == 0 || accounts.Any(a => !clients.Contains(a.Sid));
+            ReadClientLogs(state, accounts);
         }
 
         internal static Dictionary<string, int> ClientLog(string text)
@@ -231,7 +237,7 @@ namespace Puls
                 {
                     string file = Path.Combine(account.Profile, @"AppData\Local\Microsoft\OneDrive\logs", account.Name, "SyncDiagnostics.log");
                     // The client rewrites the log about once an hour. An old one says nothing about today.
-                    if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(file)).TotalHours > 6) continue;
+                    if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(file)).TotalHours > 2) continue;
                     var buffer = new byte[65536];
                     int size;
                     using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -257,17 +263,25 @@ namespace Puls
             Storage.Query("SELECT RealTimeProtectionEnabled, AntivirusSignatureAge FROM MSFT_MpComputerStatus",
                 delegate(ManagementBaseObject row)
                 {
-                    on = (bool)row["RealTimeProtectionEnabled"];
-                    age = (int)Math.Min(100000, Convert.ToInt64(row["AntivirusSignatureAge"], CultureInfo.InvariantCulture));
+                    on = row["RealTimeProtectionEnabled"] as bool?;
+                    if (row["AntivirusSignatureAge"] != null)
+                        age = (int)Math.Min(100000, Convert.ToInt64(row["AntivirusSignatureAge"], CultureInfo.InvariantCulture));
                 }, @"root\Microsoft\Windows\Defender");
             if (on == true) { state.AntivirusOff = false; state.SignatureAge = age; return; }
             if (on == null) return;
-            // Defender steps aside for another antivirus. Windows Security Center knows whether that one works.
+            // Defender steps aside for another antivirus. Windows Security Center knows whether that one works: 0 good, 1 not watched.
             state.AntivirusOff = Try<bool>(delegate
             {
                 int health;
-                if (WscGetSecurityProviderHealth(4, out health) != 0) return null;
-                return health != 0;
+                if (WscGetSecurityProviderHealth(4, out health) != 0 || health == 1) return null;
+                if (health == 0) return false;
+                // "Poor" also means old signatures. The product itself says whether its protection is on.
+                bool working = false;
+                bool known = Storage.Query("SELECT productState FROM AntiVirusProduct", delegate(ManagementBaseObject row)
+                {
+                    working |= (Convert.ToInt64(row["productState"], CultureInfo.InvariantCulture) & 0xF000) == 0x1000;
+                }, @"root\SecurityCenter2");
+                return known ? (bool?)!working : null;
             });
         }
 
@@ -277,7 +291,7 @@ namespace Puls
             bool? plain = null;
             Storage.Query("SELECT DriveLetter, ProtectionStatus FROM Win32_EncryptableVolume", delegate(ManagementBaseObject row)
             {
-                if (!String.Equals(row["DriveLetter"] as string, drive, StringComparison.OrdinalIgnoreCase)) return;
+                if (!String.Equals(row["DriveLetter"] as string, drive, StringComparison.OrdinalIgnoreCase) || row["ProtectionStatus"] == null) return;
                 uint status = Convert.ToUInt32(row["ProtectionStatus"], CultureInfo.InvariantCulture);
                 if (status < 2) plain = status == 0;
             }, @"root\cimv2\Security\MicrosoftVolumeEncryption");
@@ -328,14 +342,18 @@ namespace Puls
 
         private static IEnumerable<string> IgnoreList()
         {
-            using (var policy = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\OneDrive\EnableODIgnoreListFromGPO"))
-                return policy == null ? new string[0] : policy.GetValueNames().Select(n => policy.GetValue(n) as string).ToArray();
+            var masks = new List<string>();
+            foreach (string name in new[] { "EnableODIgnoreListFromGPO", "EnableODIgnoreFolderListFromGPO" })
+                using (var policy = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\OneDrive\" + name))
+                    if (policy != null) masks.AddRange(policy.GetValueNames().Select(n => policy.GetValue(n) as string));
+            return masks;
         }
 
-        // What OneDrive never uploads: temporary files, shortcuts and the administrator's exclusions.
+        // What OneDrive never uploads: its built-in list (client 26.228) and the administrator's exclusions.
         internal static Func<string, bool> Ignored(IEnumerable<string> policy)
         {
-            var masks = policy.Where(p => !String.IsNullOrWhiteSpace(p)).Concat(new[] { "~*", "*.tmp", "*.lnk", "desktop.ini", "thumbs.db" })
+            var masks = policy.Where(p => !String.IsNullOrWhiteSpace(p)).Concat(new[] { "~*", "*.tmp", "*.lnk", "*.db-wal",
+                    "*.laccdb", "*.tpm", "desktop.ini", "thumbs.db", "ehthumbs.db", ".ds_store", ".lock", "node_modules" })
                 .Select(p => Regex.Escape(p.Trim()).Replace(@"\*", ".*").Replace(@"\?", "."));
             var any = new Regex(@"\A(?:" + String.Join("|", masks) + @")\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             return any.IsMatch;
@@ -348,6 +366,19 @@ namespace Puls
                 .Select(f => f.TrimEnd('\\')).OrderBy(f => f.Length))
                 if (!roots.Any(r => (folder + "\\").StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase))) roots.Add(folder);
             return roots;
+        }
+
+        private static string Type(string path)
+        {
+            string name = path.Substring(path.LastIndexOf('\\') + 1);
+            return name.Contains(".") ? name.Substring(name.LastIndexOf('.')) : "";
+        }
+
+        // Employees and the tenant can exclude file types too, and the service cannot see those lists.
+        // A type that OneDrive has never uploaded from this PC is taken for excluded. Folders end with a backslash.
+        internal static bool Uploadable(string path, HashSet<string> uploaded)
+        {
+            return path.EndsWith("\\", StringComparison.Ordinal) || uploaded.Contains(Type(path));
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)]
@@ -374,46 +405,63 @@ namespace Puls
         private static extern sbyte RtlSetProcessPlaceholderCompatibilityMode(sbyte mode);
 
         // Names and attributes only: no file is opened, nothing is downloaded. Background priority for CPU and disk.
-        // shortcut: 5000 items kept and 2 million seen, enough to tell a stall; raise if a PC syncs more.
+        // shortcut: 50000 items kept and 2 million seen, enough to tell a stall; raise if a PC syncs more.
         internal static List<string> NotUploaded(List<string> roots, Func<string, bool> ignored, DateTime before)
         {
-            const uint hiddenOrSystem = 6, directory = 16, reparse = 0x400;
             // By default Windows hides the cloud mark from a program like this one, and every file looks local.
             if (RtlSetProcessPlaceholderCompatibilityMode(2) < 0) return null;
-            long limit = before.ToFileTimeUtc();
-            var result = new List<string>();
-            var folders = new Stack<string>(roots);
+            var uploaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<string> result = null;
             int seen = 0;
-            bool marks = false;
             SetThreadPriority(GetCurrentThread(), 0x10000);
             try
             {
-                while (folders.Count > 0 && seen < ItemsSeen)
+                foreach (string root in roots)
                 {
-                    string folder = folders.Pop();
-                    Found item;
-                    IntPtr handle = FindFirstFileExW(@"\\?\" + folder + @"\*", 1, out item, 0, IntPtr.Zero, 2);
-                    if (handle == new IntPtr(-1)) continue;
-                    try
-                    {
-                        do
-                        {
-                            if (item.Name == "." || item.Name == "..") continue;
-                            seen++;
-                            bool link = (item.Attributes & reparse) != 0, cloud = link && (item.Tag & 0xFFFF0FFF) == 0x9000001A;
-                            marks |= cloud;
-                            if ((link && !cloud) || (!cloud && ((item.Attributes & hiddenOrSystem) != 0 || ignored(item.Name)))) continue;
-                            string path = folder + "\\" + item.Name;
-                            if ((item.Attributes & directory) != 0) folders.Push(path);
-                            if (!cloud && result.Count < ItemsKept && Math.Max(item.Created, item.Written) < limit) result.Add(path);
-                        } while (FindNextFileW(handle, out item));
-                    }
-                    finally { FindClose(handle); }
+                    var left = NotMarked(root, ignored, before.ToFileTimeUtc(), uploaded, ref seen);
+                    if (left == null) continue;
+                    if (result == null) result = new List<string>();
+                    result.AddRange(left.Take(ItemsKept - result.Count));
                 }
             }
             finally { SetThreadPriority(GetCurrentThread(), 0x20000); }
-            // Not a single mark: Files On-Demand is off, and this method cannot tell.
-            return marks ? result : null;
+            return result == null ? null : result.Where(path => Uploadable(path, uploaded)).ToList();
+        }
+
+        // Null without a single mark: Files On-Demand is off for this folder, and this method cannot tell.
+        private static List<string> NotMarked(string root, Func<string, bool> ignored, long before, HashSet<string> uploaded, ref int seen)
+        {
+            const uint hiddenOrSystem = 6, directory = 16, reparse = 0x400;
+            var left = new List<string>();
+            var folders = new Stack<string>();
+            folders.Push(root);
+            bool marks = false;
+            while (folders.Count > 0 && seen < ItemsSeen)
+            {
+                string folder = folders.Pop();
+                Found item;
+                IntPtr handle = FindFirstFileExW(@"\\?\" + folder + @"\*", 1, out item, 0, IntPtr.Zero, 2);
+                if (handle == new IntPtr(-1)) continue;
+                try
+                {
+                    do
+                    {
+                        if (item.Name == "." || item.Name == "..") continue;
+                        seen++;
+                        bool link = (item.Attributes & reparse) != 0, cloud = link && (item.Tag & 0xFFFF0FFF) == 0x9000001A;
+                        bool inner = (item.Attributes & directory) != 0;
+                        marks |= cloud;
+                        if (cloud && !inner) uploaded.Add(Type(item.Name));
+                        // An excluded folder may carry an old mark, new files in it stay local all the same.
+                        if ((link && !cloud) || ignored(item.Name) || (!cloud && (item.Attributes & hiddenOrSystem) != 0)) continue;
+                        string path = folder + "\\" + item.Name;
+                        if (inner) folders.Push(path);
+                        if (!cloud && left.Count < ItemsKept && Math.Max(item.Created, item.Written) < before) left.Add(inner ? path + "\\" : path);
+                    } while (FindNextFileW(handle, out item));
+                }
+                finally { FindClose(handle); }
+            }
+            return marks ? left : null;
         }
     }
 }

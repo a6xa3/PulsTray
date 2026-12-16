@@ -172,7 +172,7 @@ internal static class AgentTests
     // Five-minute readings, the way the service takes them. Returns the time of the last one.
     private static DateTime Run(Workplace w, DateTime at, int minutes, Func<WorkplaceState> reading)
     {
-        for (int i = 0; i < minutes; i += 5) w.Observe(reading(), at = at.AddMinutes(5));
+        for (int i = 0; i < minutes; i += 5) w.Observe(reading(), at = at.AddMinutes(5), true);
         return at;
     }
 
@@ -185,7 +185,7 @@ internal static class AgentTests
     {
         foreach (var rule in new[] {
             Tuple.Create(60, "onedrive:1", new WorkplaceState { OneDriveOff = true }),
-            Tuple.Create(60, "syncstall:2", new WorkplaceState { ClientStall = true }),
+            Tuple.Create(130, "syncstall:2", new WorkplaceState { ClientStall = true }),
             Tuple.Create(10, "antivirus:2", new WorkplaceState { AntivirusOff = true }),
             Tuple.Create(60, "signatures:1", new WorkplaceState { SignatureAge = 4 }),
             Tuple.Create(60, "bitlocker:1", new WorkplaceState { Unencrypted = true }),
@@ -193,7 +193,7 @@ internal static class AgentTests
             Tuple.Create(7 * 24 * 60, "reboot:1", new WorkplaceState { RebootPending = true }) })
         {
             var w = new Workplace();
-            w.Observe(rule.Item3, Start);
+            w.Observe(rule.Item3, Start, true);
             var at = Run(w, Start, rule.Item1 - 5, () => rule.Item3);
             Check(Codes(w) == "", rule.Item2 + " not before its time");
             at = Run(w, at, 5, () => rule.Item3);
@@ -209,13 +209,21 @@ internal static class AgentTests
         // Sleep does not count: the PC wakes up after a weekend and OneDrive has had no time yet.
         var slept = new Workplace();
         var now = Run(slept, Start, 30, () => new WorkplaceState { OneDriveOff = true });
-        slept.Observe(new WorkplaceState { OneDriveOff = true }, now = now.AddDays(3));
+        slept.Observe(new WorkplaceState { OneDriveOff = true }, now = now.AddDays(3), true);
         Check(Codes(slept) == "", "sleep is not working time");
-        slept.Observe(new WorkplaceState { OneDriveOff = true }, now.AddDays(-9));
+        slept.Observe(new WorkplaceState { OneDriveOff = true }, now.AddDays(-9), true);
         Check(Codes(slept) == "", "clock moved back");
+        // One bad reading right after waking up is not ten minutes without protection.
+        var woke = new Workplace();
+        now = Run(woke, Start, 30, () => new WorkplaceState { AntivirusOff = false });
+        woke.Observe(new WorkplaceState { AntivirusOff = true }, now = now.AddHours(14), true);
+        now = Run(woke, now, 5, () => new WorkplaceState { AntivirusOff = true });
+        Check(Codes(woke) == "", "antivirus starts after the wake-up");
+        Run(woke, now, 5, () => new WorkplaceState { AntivirusOff = true });
+        Check(Codes(woke) == "antivirus:2", "antivirus did not start");
         var pending = new Workplace();
-        pending.Observe(new WorkplaceState { RebootPending = true }, Start);
-        pending.Observe(new WorkplaceState { RebootPending = true }, Start.AddDays(7));
+        pending.Observe(new WorkplaceState { RebootPending = true }, Start, true);
+        pending.Observe(new WorkplaceState { RebootPending = true }, Start.AddDays(7), true);
         Check(Codes(pending) == "reboot:1", "a pending restart waits in calendar days");
 
         // The queue may be long, it must not stand still for four hours.
@@ -224,19 +232,28 @@ internal static class AgentTests
         now = Run(queue, Start, 600, () => new WorkplaceState { Queue = left-- });
         Check(Codes(queue) == "" && queue.Waiting == left + 1, "a moving queue");
         now = Run(queue, now, 240, () => new WorkplaceState { Queue = left + 1 });
+        Check(Codes(queue) == "", "the first reading starts the clock");
+        now = Run(queue, now, 5, () => new WorkplaceState { Queue = left + 1 });
         Check(Codes(queue) == "syncqueue:1", "a standing queue");
         now = Run(queue, now, 5, () => new WorkplaceState { Queue = 0 });
         Check(Codes(queue) == "", "an empty queue");
         now = Run(queue, now, 235, () => new WorkplaceState { Queue = 7 });
         Check(Codes(queue) == "", "a new queue starts its own four hours");
 
+        var busy = new Workplace();
+        int turn = 0;
+        Run(busy, Start, 600, () => new WorkplaceState { Queue = new[] { 1, 3, 2, 4, 2, 3 }[turn++ / 12 % 6] });
+        Check(Codes(busy) == "", "a queue that falls from time to time");
+        Check(new[] { 100005, 70000 }.All(n => { var w = new Workplace(); w.Observe(new WorkplaceState { Queue = n }, Start, true); return w.Waiting == Math.Min(n, 100000); }),
+            "the gateway takes up to 100000");
+
         // Items without the cloud mark count only when the next walk, two working hours later, finds them again.
         var sync = new Workplace();
         Check(sync.WalkDue, "walk right after the start");
-        sync.Observe(new WorkplaceState { Queue = 0 }, now = Start);
+        sync.Observe(new WorkplaceState { Queue = 0 }, now = Start, true);
         sync.Walked(Left("a", "b", "c", "d", "e"), now);
         Check(Codes(sync) == "" && sync.Waiting == 5 && !sync.WalkDue, "first sight is not a verdict");
-        now = Run(sync, now.AddDays(2), 110, () => new WorkplaceState { Queue = 0 });
+        now = Run(sync, now.AddDays(2), 120, () => new WorkplaceState { Queue = 0 });
         Check(!sync.WalkDue, "two working hours, not two days");
         now = Run(sync, now, 10, () => new WorkplaceState { Queue = 0 });
         Check(sync.WalkDue, "second walk");
@@ -255,6 +272,31 @@ internal static class AgentTests
         sync.Walked(new WorkplaceWalk(), now);
         Check(sync.Waiting == 0 && Codes(sync) == "", "no cloud marks at all is unknown");
 
+        // Old files dragged into OneDrive keep their dates. While some of them leave, the client works.
+        var moving = new Workplace();
+        var files = Enumerable.Range(0, 2000).Select(i => "f" + i).ToArray();
+        moving.Observe(new WorkplaceState(), now = Start, true);
+        for (int gone = 0; gone < 1600; gone += 400)
+        {
+            moving.Walked(Left(files.Skip(gone).ToArray()), now);
+            Check(Codes(moving) == (gone == 0 ? "" : "syncqueue:1"), "a large upload in progress " + gone);
+            now = Run(moving, now, 120, () => new WorkplaceState());
+        }
+        moving.Walked(Left(files.Skip(1200).ToArray()), now);
+        Check(Codes(moving) == "syncstall:2", "the upload stopped");
+        // A walk that hangs must not keep its last verdict for ever.
+        now = Run(moving, now, 240, () => new WorkplaceState());
+        Check(Codes(moving) == "syncstall:2", "walk result still valid");
+        now = Run(moving, now, 5, () => new WorkplaceState());
+        Check(Codes(moving) == "" && moving.Waiting == null, "walk result expired");
+
+        // Without a network nothing can be uploaded, so offline hours do not count.
+        var offline = new Workplace();
+        offline.Walked(Left("a", "b", "c", "d", "e"), now = Start);
+        for (int i = 0; i < 600; i++) offline.Observe(new WorkplaceState(), now = now.AddMinutes(5), false);
+        offline.Walked(Left("a", "b", "c", "d", "e"), now);
+        Check(Codes(offline) == "", "two days without a network");
+
         var updates = new Workplace();
         Check(updates.Waiting == null && updates.UpdateAge == null, "nothing read yet");
         updates.Walked(new WorkplaceWalk { LastUpdate = Start.AddDays(-45) }, Start);
@@ -271,7 +313,7 @@ internal static class AgentTests
         storage.Volumes.Add(new Volume { Letter = "C:", Total = 100, Free = 50 });
         snapshot.Work.Walked(Left("C:\\PRIVATE-MARKER.docx"), Start);
         snapshot.Work.Walked(new WorkplaceWalk { Left = new List<string> { "C:\\PRIVATE-MARKER.docx" }, LastUpdate = Start.AddDays(-60) }, Start);
-        snapshot.Work.Observe(new WorkplaceState { SignatureAge = 1 }, Start);
+        snapshot.Work.Observe(new WorkplaceState { SignatureAge = 1 }, Start, true);
         snapshot.SystemReading(new Sample { Cpu = 1, Memory = 1 }, Start);
         snapshot.DiskReading(storage, Start);
         var report = snapshot.Snapshot(Start);
@@ -294,6 +336,12 @@ internal static class AgentTests
         Check(WorkplaceReader.ClientLog("").Count == 0 && WorkplaceReader.ClientLog("FilesToUpload = -1\nFilesToUpload = x").Count == 0,
             "client log without numbers");
         var ignore = WorkplaceReader.Ignored(new[] { "*.db", "*.db-wal", "node_modules", "", null });
+        foreach (string name in new[] { "node_modules", ".DS_Store", "EhThumbs.db", ".lock", "base.laccdb", "x.tpm", "cache.db-wal" })
+            Check(WorkplaceReader.Ignored(new string[0])(name), "excluded by the client itself: " + name);
+        var uploaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", "" };
+        Check(WorkplaceReader.Uploadable(@"C:\x\a.DOCX", uploaded) && WorkplaceReader.Uploadable(@"C:\x.y\LICENSE", uploaded) &&
+            WorkplaceReader.Uploadable(@"C:\x\new.folder\", uploaded) && !WorkplaceReader.Uploadable(@"C:\x\a.pst", uploaded),
+            "a type that never reached the cloud is excluded somewhere, folders always count");
         foreach (string name in new[] { "desktop.ini", "Thumbs.db", "~$report.docx", "~WRL0001.tmp", "x.TMP", "link.lnk", "a.DB", "a.db-wal", "Node_Modules" })
             Check(ignore(name), "never uploaded: " + name);
         foreach (string name in new[] { "report.docx", "a.dbx", "my node_modules", "tmp", "план.xlsx" })
