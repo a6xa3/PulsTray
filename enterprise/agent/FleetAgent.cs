@@ -9,14 +9,14 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("PulsTray Agent")]
 [assembly: AssemblyProduct("PulsTray Agent")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace Puls
 {
     internal sealed class FleetAgent : ServiceBase
     {
-        internal const string Version = "1.3.0";
+        internal const string Version = "1.4.0";
         private const string Source = "PulsTrayAgent";
         private CancellationTokenSource stop;
         private Task worker;
@@ -96,9 +96,11 @@ namespace Puls
             private AgentSnapshot snapshot;
             private Task<Sample> sample;
             private Task<StorageState> storage;
+            private Task<WorkplaceState> work;
+            private Task<WorkplaceWalk> walk;
             private Task<State> sending;
             private CancellationTokenSource request;
-            private DateTime lastTick, samplingAt, scanningAt, sentAt, nextScan, nextSend;
+            private DateTime lastTick, samplingAt, scanningAt, sentAt, nextScan, nextSend, nextWork;
 
             private void Transition(State next)
             {
@@ -145,7 +147,7 @@ namespace Puls
                 if (request != null) request.Cancel();
                 snapshot = null;
                 config = next;
-                nextScan = nextSend = DateTime.MinValue;
+                nextScan = nextSend = nextWork = DateTime.MinValue;
             }
 
             private static T Read<T>(Func<T> collect) where T : class
@@ -172,7 +174,7 @@ namespace Puls
                 {
                     if (metrics == null) metrics = new Metrics();
                     snapshot = new AgentSnapshot(now);
-                    nextScan = nextSend = DateTime.MinValue;
+                    nextScan = nextSend = nextWork = DateTime.MinValue;
                     Transition(State.Collecting);
                 }
                 // A stuck driver or WMI provider cannot stall the heartbeat or create more blocked jobs.
@@ -197,6 +199,23 @@ namespace Puls
                     nextScan = now.AddSeconds(60);
                     storage = Task.Run(() => Read(Storage.Read));
                 }
+                if (work != null && work.IsCompleted)
+                {
+                    snapshot.Work.Observe(work.Result, now);
+                    work = null;
+                }
+                if (work == null && now >= nextWork)
+                {
+                    nextWork = now.AddMinutes(5);
+                    work = Task.Run(() => Read(WorkplaceReader.Read));
+                }
+                // Minutes on a slow disk, so apart from the quick readings.
+                if (walk != null && walk.IsCompleted)
+                {
+                    snapshot.Work.Walked(walk.Result, now);
+                    walk = null;
+                }
+                if (walk == null && snapshot.Work.WalkDue) walk = Task.Run(() => Read(WorkplaceReader.Walk));
                 if (sending != null)
                 {
                     if ((now - sentAt).TotalSeconds > 15) Transition(State.Failed);

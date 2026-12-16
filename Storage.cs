@@ -332,7 +332,7 @@ namespace Puls
             return Int32.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out number) ? number : -1;
         }
 
-        private static bool Query(string wql, Action<ManagementBaseObject> read, string scope = StorageNamespace)
+        internal static bool Query(string wql, Action<ManagementBaseObject> read, string scope = StorageNamespace)
         {
             try
             {

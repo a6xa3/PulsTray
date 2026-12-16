@@ -23,6 +23,11 @@ func TestCSharpWire(t *testing.T) {
 		if status != expected || !strings.HasPrefix(msg, strings.ToUpper(kind)+" ") {
 			t.Fatalf("unexpected Kuma status for %s", kind)
 		}
+		// The second report carries a workplace warning too.
+		if !strings.HasSuffix(msg, []string{"| sync 1 av 1d upd 12d", "| sync 1 av 1d upd 52d", "| sync 1 av 1d upd 92d"}[level]) ||
+			strings.Contains(msg, "updates") != (level > 0) {
+			t.Fatalf("workplace state lost for %s: %s", kind, msg)
+		}
 		t.Log(status, msg)
 	}
 }

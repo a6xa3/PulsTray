@@ -16,6 +16,8 @@ namespace Puls
         public int diskCount, smartCount;
         public string[] issues;
         public string agentVersion = FleetAgent.Version;
+        // Since 1.4. The gateway takes all three or none. Null: unknown.
+        public int? syncWaiting, avAgeDays, updateAgeDays;
 
         internal string Json()
         {
@@ -26,6 +28,7 @@ namespace Puls
     internal sealed class AgentSnapshot
     {
         private readonly Health health = new Health();
+        internal readonly Workplace Work = new Workplace();
         private readonly DateTime started;
         private DateTime lastSystem, lastDisk;
         private Sample system;
@@ -119,6 +122,13 @@ namespace Puls
             {
                 codes.Add(Code(issue));
                 report.level = Math.Max(report.level, issue.Level);
+            }
+            if (Work.Fresh(now))
+            {
+                foreach (var code in Work.Codes) { codes.Add(code.Key); report.level = Math.Max(report.level, code.Value); }
+                report.syncWaiting = Work.Waiting;
+                report.avAgeDays = Work.SignatureAge;
+                report.updateAgeDays = Work.UpdateAge;
             }
             if (partial) { codes.Add("partial"); report.level = Math.Max(1, report.level); }
             if (stale) { codes.Add("stale"); report.level = 2; }

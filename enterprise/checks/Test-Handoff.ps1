@@ -26,7 +26,7 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'cross_test.go') -Destination $temp
     $sources = 'Metrics.cs','Nvme.cs','Storage.cs','Health.cs',
-        'enterprise\agent\AgentConnection.cs','enterprise\agent\FleetAgent.cs','enterprise\agent\Heartbeat.cs' |
+        'enterprise\agent\AgentConnection.cs','enterprise\agent\FleetAgent.cs','enterprise\agent\Heartbeat.cs','enterprise\agent\Workplace.cs' |
         ForEach-Object { Join-Path $root $_ }
     $wire = Join-Path $temp 'FleetWire.exe'
     & $compiler @flags @refs /define:FLEET_AGENT /main:FleetWire "/out:$wire" @sources (Join-Path $PSScriptRoot 'FleetWire.cs')

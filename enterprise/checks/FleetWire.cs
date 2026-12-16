@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Puls;
@@ -22,6 +23,8 @@ internal static class FleetWire
             if (i == 1) disk.Temperature = 76;
             if (i == 2) disk.MediaErrors = 1;
             state.DiskReading(storage, now);
+            state.Work.Observe(new WorkplaceState { SignatureAge = 1, Queue = 0 }, now);
+            state.Work.Walked(new WorkplaceWalk { Left = new List<string> { "X:\\SENSITIVE" }, LastUpdate = now.AddDays(-12 - 40 * i) }, now);
             var report = state.Snapshot(now);
             string json = report.Json();
             if (json.Contains("SENSITIVE") || json.Contains("X:") || report.level != i)

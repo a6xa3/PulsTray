@@ -22,7 +22,7 @@ $refs = '/reference:System.ServiceProcess.dll','/reference:System.Management.dll
         '/reference:System.Net.Http.dll','/reference:System.Web.Extensions.dll'
 $agent = Join-Path $PSScriptRoot 'agent'
 $files = @('Metrics.cs','Nvme.cs','Storage.cs','Health.cs') | ForEach-Object {Join-Path $root $_}
-$files += @('AgentConnection.cs','FleetAgent.cs','Heartbeat.cs') | ForEach-Object {Join-Path $agent $_}
+$files += @('AgentConnection.cs','FleetAgent.cs','Heartbeat.cs','Workplace.cs') | ForEach-Object {Join-Path $agent $_}
 $tests = Join-Path $out 'AgentTests.exe'
 & $compiler @flags @refs '/main:AgentTests' "/out:$tests" @files (Join-Path $agent 'tests\AgentTests.cs')
 if ($LASTEXITCODE -ne 0) {throw 'Failed to build tests.'}
@@ -38,6 +38,12 @@ foreach ($name in 'Install.ps1','Uninstall.ps1','IntuneCommon.ps1','Detect.ps1')
     [void][Management.Automation.Language.Parser]::ParseFile($source,[ref]$null,[ref]$errors)
     if ($errors) {throw "Invalid PowerShell: $name"}
     Copy-Item -LiteralPath $source -Destination $payload
+}
+# Every failure phase of the installer has its own exit code.
+$install = [IO.File]::ReadAllText("$payload\Install.ps1")
+$known = [regex]::Match($install, '(?s)\$phases = (.+?)\$phase = ').Groups[1].Value
+foreach ($m in [regex]::Matches($install, "\`$phase = ('[^']+')")) {
+    if (!$known.Contains($m.Groups[1].Value)) {throw "Installer phase without an exit code: $($m.Groups[1].Value)"}
 }
 Copy-Item -LiteralPath (Join-Path $intune 'agent.template.json') -Destination "$payload\agent.json"
 & "$payload\PulsAgent.exe" --check-config
@@ -55,7 +61,7 @@ foreach ($name in 'organization.example.json','devices.example.csv') {
     Copy-Item -LiteralPath "$PSScriptRoot\deployment\organization\$name" -Destination "$setup\organization"
 }
 foreach($exe in 'Puls.exe','PulsAgent.exe') {
-    if ((Get-Item -LiteralPath "$payload\$exe").VersionInfo.FileVersion -ne '1.3.0.0') {throw 'Unexpected application version.'}
+    if ((Get-Item -LiteralPath "$payload\$exe").VersionInfo.FileVersion -ne '1.4.0.0') {throw 'Unexpected application version.'}
 }
 $expected = 'Puls.exe','PulsAgent.exe','Install.ps1','Uninstall.ps1','IntuneCommon.ps1','Detect.ps1','agent.json'
 if (Compare-Object $expected @(Get-ChildItem -LiteralPath $payload -Force | Select-Object -ExpandProperty Name)) {

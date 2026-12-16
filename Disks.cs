@@ -182,7 +182,7 @@ namespace Puls
             content.Children.Add(Gap(Text(kind, 12, Dim), 2));
             var main = new UniformGrid { Columns = 3 };
             main.Children.Add(Column(Text("Температура", 12, Dim), Gap(Text(Format.Temperature(d.Temperature), 18, TempTone(d), true), 1)));
-            main.Children.Add(Column(Text("Износ", 12, Dim), Gap(Text(Format.Percent(d.Wear), 18, d.Wear >= 90 ? Amber : Fore, true), 1)));
+            main.Children.Add(Column(Text("Износ", 12, Dim), Gap(Text(Format.Percent(d.Wear), 18, d.Wear >= Health.WearWarning ? Amber : Fore, true), 1)));
             main.Children.Add(Column(Text("Наработка", 12, Dim), Gap(Text(Format.Count(d.PowerOnHours, " ч"), 17, Fore, true), 2)));
             content.Children.Add(Card(main));
             var rating = Endurance.Get(d, Pref);

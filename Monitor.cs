@@ -188,7 +188,7 @@ namespace Puls
                 {
                     if (!d.DataUnitsWritten.HasValue) continue;
                     var rating = Endurance.Get(d, Pref);
-                    if (rating.Percent >= 90 && !(d.Wear >= 90))
+                    if (rating.Percent >= 90 && !(d.Wear >= Health.WearWarning))
                         Issues.Add(new Issue { Key = "tbw/" + d.Number + "/" + d.Model, Disk = d, Level = 1,
                             Text = Format.Name(d) + " — записано " + rating.Share + " от TBW. Проверьте копию данных и условия гарантии." });
                 }

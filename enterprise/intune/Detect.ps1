@@ -27,7 +27,7 @@ $PulsService = 'PulsTrayAgent'
 $PulsServiceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$PulsService"
 $PulsEventKey = "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$PulsService"
 $PulsOwner = 'PulsTray.Intune.v1'
-$PulsMinimum = [Version]'1.3.0.0'
+$PulsMinimum = [Version]'1.4.0.0'
 
 function Assert-PulsPlainPath([string]$Path) {
     $attr = [IO.File]::GetAttributes($Path)

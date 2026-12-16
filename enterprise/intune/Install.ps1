@@ -40,6 +40,9 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 $lock = $null
 $transaction = $false
 $code = 1
+# Intune reports only the exit code: 20 is a failure in the first phase, 28 in the last one.
+$phases = 'preflight', 'package validation', 'ownership and recovery', 'configuration selection', 'staging',
+    'event source', 'service activation', 'machine logon entry', 'post-install detection'
 $phase = 'preflight'
 try {
     $lock = Enter-PulsDeployment
@@ -137,6 +140,7 @@ try {
     try { $tray = Start-PulsTray $dir } catch {}
     Write-Output $(if ($tray) { 'Tray started.' } else { 'Tray starts at next logon.' })
 } catch {
+    $code = 20 + [Array]::IndexOf($phases, $phase)
     [Console]::Error.WriteLine("PulsTray installation failed during $phase.")
     if ($transaction) {
         try { Restore-PulsPending; Write-Output 'Previous machine registration restored.' }

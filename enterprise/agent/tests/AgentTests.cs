@@ -117,9 +117,15 @@ internal static class AgentTests
             report.cpuPct == 13.4 && report.memoryPct == 43 && report.minFreePct == 50 &&
             report.maxDiskC == 45 && report.maxWearPct == 3 && report.smartCount == 1 && report.diskCount == 1,
             "healthy measurements");
-        var keys = "schema,sentAt,level,cpuPct,memoryPct,minFreePct,maxDiskC,maxWearPct,diskCount,smartCount,issues,agentVersion";
+        var keys = "schema,sentAt,level,cpuPct,memoryPct,minFreePct,maxDiskC,maxWearPct,diskCount,smartCount,issues,agentVersion," +
+            "syncWaiting,avAgeDays,updateAgeDays";
         var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(report.Json());
-        Check(parsed.Count == 12 && keys.Split(',').All(parsed.ContainsKey), "strict body keys");
+        Check(parsed.Count == 15 && keys.Split(',').All(parsed.ContainsKey), "strict body keys");
+        disk.Wear = 60;
+        Check(samples.Snapshot(Start).level == 0, "wear at the corporate limit");
+        disk.Wear = 61;
+        Check(samples.Snapshot(Start).level == 2 && samples.Snapshot(Start).issues.Single() == "wear", "wear above the corporate limit");
+        disk.Wear = 3;
         volume.Free = 10;
         Check(samples.Snapshot(Start).level == 1 && samples.Snapshot(Start).issues.Single() == "space", "space warning");
         volume.Free = 3;
@@ -156,6 +162,144 @@ internal static class AgentTests
         Check(report.level == 2 && report.issues.Contains("stale") && report.cpuPct == null, "system collector stalls");
         samples.SystemReading(reading, Start.AddSeconds(360));
         Check(!samples.Snapshot(Start.AddSeconds(360)).issues.Contains("stale"), "collector recovery");
+    }
+
+    private static string Codes(Workplace w)
+    {
+        return string.Join(",", w.Codes.Select(c => c.Key + ":" + c.Value));
+    }
+
+    // Five-minute readings, the way the service takes them. Returns the time of the last one.
+    private static DateTime Run(Workplace w, DateTime at, int minutes, Func<WorkplaceState> reading)
+    {
+        for (int i = 0; i < minutes; i += 5) w.Observe(reading(), at = at.AddMinutes(5));
+        return at;
+    }
+
+    private static WorkplaceWalk Left(params string[] items)
+    {
+        return new WorkplaceWalk { Left = items.ToList() };
+    }
+
+    private static void WorkplaceRules()
+    {
+        foreach (var rule in new[] {
+            Tuple.Create(60, "onedrive:1", new WorkplaceState { OneDriveOff = true }),
+            Tuple.Create(60, "syncstall:2", new WorkplaceState { ClientStall = true }),
+            Tuple.Create(10, "antivirus:2", new WorkplaceState { AntivirusOff = true }),
+            Tuple.Create(60, "signatures:1", new WorkplaceState { SignatureAge = 4 }),
+            Tuple.Create(60, "bitlocker:1", new WorkplaceState { Unencrypted = true }),
+            Tuple.Create(60, "intune:1", new WorkplaceState { IntuneStopped = true }),
+            Tuple.Create(7 * 24 * 60, "reboot:1", new WorkplaceState { RebootPending = true }) })
+        {
+            var w = new Workplace();
+            w.Observe(rule.Item3, Start);
+            var at = Run(w, Start, rule.Item1 - 5, () => rule.Item3);
+            Check(Codes(w) == "", rule.Item2 + " not before its time");
+            at = Run(w, at, 5, () => rule.Item3);
+            Check(Codes(w) == rule.Item2, rule.Item2 + " in time");
+            at = Run(w, at, 5, () => new WorkplaceState());
+            Check(Codes(w) == "", rule.Item2 + " clears when the reading is unknown");
+        }
+        var fine = new Workplace();
+        Run(fine, Start, 24 * 60, () => new WorkplaceState { OneDriveOff = false, ClientStall = false, AntivirusOff = false,
+            SignatureAge = 3, Unencrypted = false, RebootPending = false, IntuneStopped = false, Queue = 0 });
+        Check(Codes(fine) == "" && fine.SignatureAge == 3 && fine.Waiting == 0, "healthy workplace");
+
+        // Sleep does not count: the PC wakes up after a weekend and OneDrive has had no time yet.
+        var slept = new Workplace();
+        var now = Run(slept, Start, 30, () => new WorkplaceState { OneDriveOff = true });
+        slept.Observe(new WorkplaceState { OneDriveOff = true }, now = now.AddDays(3));
+        Check(Codes(slept) == "", "sleep is not working time");
+        slept.Observe(new WorkplaceState { OneDriveOff = true }, now.AddDays(-9));
+        Check(Codes(slept) == "", "clock moved back");
+        var pending = new Workplace();
+        pending.Observe(new WorkplaceState { RebootPending = true }, Start);
+        pending.Observe(new WorkplaceState { RebootPending = true }, Start.AddDays(7));
+        Check(Codes(pending) == "reboot:1", "a pending restart waits in calendar days");
+
+        // The queue may be long, it must not stand still for four hours.
+        var queue = new Workplace();
+        int left = 900;
+        now = Run(queue, Start, 600, () => new WorkplaceState { Queue = left-- });
+        Check(Codes(queue) == "" && queue.Waiting == left + 1, "a moving queue");
+        now = Run(queue, now, 240, () => new WorkplaceState { Queue = left + 1 });
+        Check(Codes(queue) == "syncqueue:1", "a standing queue");
+        now = Run(queue, now, 5, () => new WorkplaceState { Queue = 0 });
+        Check(Codes(queue) == "", "an empty queue");
+        now = Run(queue, now, 235, () => new WorkplaceState { Queue = 7 });
+        Check(Codes(queue) == "", "a new queue starts its own four hours");
+
+        // Items without the cloud mark count only when the next walk, two working hours later, finds them again.
+        var sync = new Workplace();
+        Check(sync.WalkDue, "walk right after the start");
+        sync.Observe(new WorkplaceState { Queue = 0 }, now = Start);
+        sync.Walked(Left("a", "b", "c", "d", "e"), now);
+        Check(Codes(sync) == "" && sync.Waiting == 5 && !sync.WalkDue, "first sight is not a verdict");
+        now = Run(sync, now.AddDays(2), 110, () => new WorkplaceState { Queue = 0 });
+        Check(!sync.WalkDue, "two working hours, not two days");
+        now = Run(sync, now, 10, () => new WorkplaceState { Queue = 0 });
+        Check(sync.WalkDue, "second walk");
+        sync.Walked(Left("a", "b", "c", "d", "new"), now);
+        Check(Codes(sync) == "syncqueue:1" && sync.Waiting == 5, "a few stuck items");
+        now = Run(sync, now, 30, () => new WorkplaceState { Queue = 0 });
+        Check(sync.WalkDue, "walks more often while something is stuck");
+        sync.Walked(Left(), now);
+        Check(Codes(sync) == "" && sync.Waiting == 0, "recovered");
+        sync.Walked(Left("a", "b", "c", "d", "e"), now);
+        now = Run(sync, now, 120, () => new WorkplaceState { Queue = 0 });
+        sync.Walked(Left("a", "b", "c", "d", "e"), now);
+        Check(Codes(sync) == "syncstall:2", "stalled client with an empty queue");
+        sync.Walked(null, now);
+        Check(Codes(sync) == "" && sync.Waiting == 0, "a failed walk is unknown");
+        sync.Walked(new WorkplaceWalk(), now);
+        Check(sync.Waiting == 0 && Codes(sync) == "", "no cloud marks at all is unknown");
+
+        var updates = new Workplace();
+        Check(updates.Waiting == null && updates.UpdateAge == null, "nothing read yet");
+        updates.Walked(new WorkplaceWalk { LastUpdate = Start.AddDays(-45) }, Start);
+        Check(Codes(updates) == "" && updates.UpdateAge == 45, "45 days");
+        updates.Walked(new WorkplaceWalk { LastUpdate = Start.AddDays(-46) }, Start);
+        Check(Codes(updates) == "updates:1", "46 days");
+        updates.Walked(new WorkplaceWalk { LastUpdate = Start.AddDays(2) }, Start);
+        Check(Codes(updates) == "" && updates.UpdateAge == 0, "update date in the future");
+
+        // In the heartbeat: codes are merged, a silent collector turns into unknown, names stay on the PC.
+        var snapshot = new AgentSnapshot(Start);
+        var storage = new StorageState();
+        storage.Disks.Add(new Disk { Health = "Healthy", Temperature = 40, Wear = 1, Media = "SSD" });
+        storage.Volumes.Add(new Volume { Letter = "C:", Total = 100, Free = 50 });
+        snapshot.Work.Walked(Left("C:\\PRIVATE-MARKER.docx"), Start);
+        snapshot.Work.Walked(new WorkplaceWalk { Left = new List<string> { "C:\\PRIVATE-MARKER.docx" }, LastUpdate = Start.AddDays(-60) }, Start);
+        snapshot.Work.Observe(new WorkplaceState { SignatureAge = 1 }, Start);
+        snapshot.SystemReading(new Sample { Cpu = 1, Memory = 1 }, Start);
+        snapshot.DiskReading(storage, Start);
+        var report = snapshot.Snapshot(Start);
+        Check(report.level == 1 && report.issues.Single() == "updates" && report.syncWaiting == 1 && report.avAgeDays == 1 &&
+            report.updateAgeDays == 60 && !report.Json().Contains("PRIVATE"), "workplace in the heartbeat");
+        var later = Start.AddMinutes(31);
+        snapshot.SystemReading(new Sample { Cpu = 1, Memory = 1 }, later);
+        snapshot.DiskReading(storage, later);
+        report = snapshot.Snapshot(later);
+        Check(report.level == 0 && report.issues.Length == 0 && report.syncWaiting == null && report.avAgeDays == null &&
+            report.updateAgeDays == null, "a collector that stopped is unknown, not healthy and not failed");
+    }
+
+    private static void WorkplaceParsing()
+    {
+        var log = WorkplaceReader.ClientLog("SyncProgressState: 16777216\r\r\n  FilesToUpload = 12\r\r\nChangesToSend = 3\r\r\n" +
+            "syncStallDetected = 0\r\nscanStateStallDetected = 1\r\nFilesToUpload = 999\r\nUserName = 7\r\n");
+        Check(log["FilesToUpload"] == 12 && log["ChangesToSend"] == 3 && log["scanStateStallDetected"] == 1 && log.Count == 4,
+            "client log: known numbers, first occurrence");
+        Check(WorkplaceReader.ClientLog("").Count == 0 && WorkplaceReader.ClientLog("FilesToUpload = -1\nFilesToUpload = x").Count == 0,
+            "client log without numbers");
+        var ignore = WorkplaceReader.Ignored(new[] { "*.db", "*.db-wal", "node_modules", "", null });
+        foreach (string name in new[] { "desktop.ini", "Thumbs.db", "~$report.docx", "~WRL0001.tmp", "x.TMP", "link.lnk", "a.DB", "a.db-wal", "Node_Modules" })
+            Check(ignore(name), "never uploaded: " + name);
+        foreach (string name in new[] { "report.docx", "a.dbx", "my node_modules", "tmp", "план.xlsx" })
+            Check(!ignore(name), "must be uploaded: " + name);
+        Check(WorkplaceReader.Roots(new[] { @"C:\Users\a\OneDrive - X", @"c:\users\a\onedrive - x\", @"C:\Users\a\OneDrive - X\Docs", @"C:\Users\a\X",
+            @"\\server\share", "", null, "C:" }).SequenceEqual(new[] { @"C:\Users\a\X", @"C:\Users\a\OneDrive - X" }), "local folders, each once");
     }
 
     private sealed class Reply : HttpMessageHandler
@@ -200,6 +344,8 @@ internal static class AgentTests
         Configuration();
         Certificates();
         Reporting();
+        WorkplaceRules();
+        WorkplaceParsing();
         Transport();
         return checks;
     }

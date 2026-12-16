@@ -14,6 +14,12 @@ namespace Puls
 
     internal sealed class Health
     {
+#if MANAGED_TRAY || FLEET_AGENT
+        // Corporate PCs: the disk is replaced while it still works, so there is no warning step.
+        internal const int WearWarning = 61, WearCritical = 61;
+#else
+        internal const int WearWarning = 90, WearCritical = 100;
+#endif
         private readonly Load cpu = new Load();
         private readonly Load memory = new Load();
 
@@ -117,8 +123,8 @@ namespace Puls
             }
             if (d.AvailableSpare >= 0 && d.AvailableSpare < d.SpareThreshold && d.SpareThreshold <= 100)
                 add("spare", 2, "резерв блоков " + d.AvailableSpare + "% ниже порога " + d.SpareThreshold + "%.");
-            if (d.Wear >= 90)
-                add("wear", d.Wear >= 100 ? 2 : 1,
+            if (d.Wear >= WearWarning)
+                add("wear", d.Wear >= WearCritical ? 2 : 1,
                     "износ " + d.Wear + "%. Проверьте резервную копию и запланируйте замену.");
             if (d.Temperature >= limit)
             {
