@@ -58,6 +58,33 @@ func TestWire(t *testing.T) {
 		}
 	}
 }
+func TestWearLimit(t *testing.T) {
+	gw := &gateway{wearLimit: 60}
+	for _, c := range []struct {
+		wear, level int
+		issues      []string
+		want        string
+	}{
+		{60, 0, nil, "up OK |"},
+		{61, 0, nil, "down CRIT wear |"},
+		{61, 1, []string{"partial"}, "down CRIT partial,wear |"},
+		{95, 1, []string{"wear"}, "down CRIT wear |"},
+	} {
+		h := heartbeat{Level: c.level, Issues: c.issues, Wear: &c.wear}
+		gw.limit(&h)
+		if status, msg := h.summary(); !strings.HasPrefix(status+" "+msg, c.want) {
+			t.Errorf("wear %d: got %s %s, want %s", c.wear, status, msg, c.want)
+		}
+	}
+	unknown, worn := heartbeat{}, 100
+	gw.limit(&unknown)
+	off := heartbeat{Wear: &worn}
+	(&gateway{}).limit(&off)
+	if unknown.Level != 0 || off.Level != 0 {
+		t.Error("unknown wear or no limit must not change the level")
+	}
+}
+
 func TestRouteValidation(t *testing.T) {
 	testToken := fmt.Sprintf("%032d", 8)
 	t.Setenv("PULS_FOO_TOKEN", testToken)
@@ -65,6 +92,13 @@ func TestRouteValidation(t *testing.T) {
 	c := config{Kuma: "https://kuma.example.org", Devices: []enrollment{e}}
 	if _, err := newGateway(c); err != nil {
 		t.Fatal("valid config rejected")
+	}
+	for _, limit := range []int{-1, 100} {
+		other := c
+		other.WearLimit = limit
+		if _, e := newGateway(other); e == nil {
+			t.Errorf("wear limit %d accepted", limit)
+		}
 	}
 	for _, origin := range []string{"http://kuma.example.org", "https://name@kuma.example.org", "https://kuma.example.org/", "https://kuma.example.org?data=value", "https://kuma.example.org/api/push"} {
 		other := c

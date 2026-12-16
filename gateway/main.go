@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,12 +43,13 @@ type enrollment struct {
 	TokenFile string `json:"tokenFile"`
 }
 type config struct {
-	Listen  string       `json:"listen"`
-	Kuma    string       `json:"kumaOrigin"`
-	Cert    string       `json:"certificateFile"`
-	Key     string       `json:"privateKeyFile"`
-	CA      string       `json:"clientCaFile"`
-	Devices []enrollment `json:"devices"`
+	Listen    string       `json:"listen"`
+	Kuma      string       `json:"kumaOrigin"`
+	Cert      string       `json:"certificateFile"`
+	Key       string       `json:"privateKeyFile"`
+	CA        string       `json:"clientCaFile"`
+	WearLimit int          `json:"criticalAboveWearPct"`
+	Devices   []enrollment `json:"devices"`
 }
 type route struct {
 	token        string
@@ -57,9 +59,10 @@ type route struct {
 	lastTry      time.Time
 }
 type gateway struct {
-	routes map[string]*route
-	origin string
-	client *http.Client
+	routes    map[string]*route
+	origin    string
+	client    *http.Client
+	wearLimit int
 }
 type heartbeat struct {
 	Schema int      `json:"schema"`
@@ -119,13 +122,14 @@ func validID(s string) bool {
 
 func newGateway(c config) (*gateway, error) {
 	u, e := url.Parse(c.Kuma)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || "https://"+u.Host != c.Kuma || len(c.Devices) == 0 {
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || "https://"+u.Host != c.Kuma || len(c.Devices) == 0 || c.WearLimit < 0 || c.WearLimit > 99 {
 		return nil, invalid
 	}
 	seen := map[string]bool{}
 	gw := &gateway{
-		origin: c.Kuma,
-		routes: make(map[string]*route),
+		origin:    c.Kuma,
+		wearLimit: c.WearLimit,
+		routes:    make(map[string]*route),
 		client: &http.Client{
 			Timeout:       6 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -234,6 +238,18 @@ func number(n *int, unit string) string {
 	}
 	return strconv.Itoa(*n) + unit
 }
+
+// limit applies the owner's wear limit on top of the one built into the agent. 0 leaves the agent's level alone.
+func (gw *gateway) limit(h *heartbeat) {
+	if gw.wearLimit == 0 || h.Wear == nil || *h.Wear <= gw.wearLimit {
+		return
+	}
+	h.Level = 2
+	if !slices.Contains(h.Issues, "wear") {
+		h.Issues = append(h.Issues, "wear")
+	}
+}
+
 func (h heartbeat) summary() (string, string) {
 	status := "up"
 	if h.Level == 2 {
@@ -329,6 +345,7 @@ func (gw *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(400)
 		return
 	}
+	gw.limit(&h)
 	target.mu.Lock()
 	if target.busy || now.Sub(target.lastTry) < 5*time.Second {
 		target.mu.Unlock()

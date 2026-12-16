@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -147,7 +148,7 @@ func TestGatewayMutualTLS(t *testing.T) {
 		t.Fatal("cannot encode ephemeral key")
 	}
 	cfg := config{
-		Listen: "127.0.0.1:0", Kuma: kuma.URL,
+		Listen: "127.0.0.1:0", Kuma: kuma.URL, WearLimit: 60,
 		Cert:    save("server.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: site.Leaf.Raw})),
 		Key:     save("server.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})),
 		CA:      save("root.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Leaf.Raw})),
@@ -182,6 +183,7 @@ func TestGatewayMutualTLS(t *testing.T) {
 
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.Leaf)
+	wear := 5
 	post := func(cert *tls.Certificate, level int, issue string, stamp int64, want int) {
 		t.Helper()
 		options := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
@@ -191,7 +193,7 @@ func TestGatewayMutualTLS(t *testing.T) {
 		}
 		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: options, DisableKeepAlives: true}}
 		defer client.CloseIdleConnections()
-		cpu, memory, free, temp, wear := 25.0, 50.0, 20.0, 42, 5
+		cpu, memory, free, temp := 25.0, 50.0, 20.0, 42
 		h := heartbeat{Schema: 1, SentAt: stamp, Level: level, CPU: &cpu, Memory: &memory, Free: &free, Temp: &temp, Wear: &wear,
 			Disks: 1, Smart: 1, Issues: []string{}, Agent: "1.2.3"}
 		if issue != "" {
@@ -228,7 +230,7 @@ func TestGatewayMutualTLS(t *testing.T) {
 			t.Fatal("expected exactly one upstream call")
 		}
 		d := <-calls
-		if !d.safe || d.device != device || d.status != status || d.message != prefix+" | CPU 25.0% RAM 50.0% free 20.0% max 42C wear 5% SMART 1/1" {
+		if !d.safe || d.device != device || d.status != status || d.message != prefix+" | CPU 25.0% RAM 50.0% free 20.0% max 42C wear "+strconv.Itoa(wear)+"% SMART 1/1" {
 			t.Fatal("upstream route, state or sanitized summary mismatch")
 		}
 	}
@@ -268,6 +270,10 @@ func TestGatewayMutualTLS(t *testing.T) {
 		post(&deviceA, 0, "", stamp+2, want)
 		delivered("A", "up", "OK")
 	}
+	wear = 61
+	expireWindow()
+	post(&deviceA, 0, "", stamp+3, 200)
+	delivered("A", "down", "CRIT wear")
 	// An operator tells a certificate, enrollment, replay and Kuma failure apart from the log alone.
 	for _, reason := range []string{
 		"TLS: client sent no certificate", "TLS: client certificate is not issued by the device CA or lacks client usage",
